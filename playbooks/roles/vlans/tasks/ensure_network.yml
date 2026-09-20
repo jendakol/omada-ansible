@@ -60,7 +60,7 @@
         _dhcp_base | combine({
           'dhcpns': 'manual',
           'priDns': vlan_item.dns_servers[0],
-          'secDns': vlan_item.dns_servers[1] | default('')
+          'sndDns': vlan_item.dns_servers[1] | default('')
         })
       }}
   when: vlan_item.dns_servers is defined and (vlan_item.dns_servers | length > 0)

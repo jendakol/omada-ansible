@@ -170,6 +170,7 @@
             that:
               - (verify_dns.json.result.data | selectattr('name', 'equalto', 'Test-Trusted-Updated') | first).dhcpSettings.dhcpns == 'manual'
               - (verify_dns.json.result.data | selectattr('name', 'equalto', 'Test-Trusted-Updated') | first).dhcpSettings.priDns == '8.8.8.8'
+              - (verify_dns.json.result.data | selectattr('name', 'equalto', 'Test-Trusted-Updated') | first).dhcpSettings.sndDns == '8.8.4.4'
               - (verify_dns.json.result.data | selectattr('name', 'equalto', 'Test-Trusted-Updated') | first).dhcpSettings.leasetime == 60
               - (verify_dns.json.result.data | selectattr('name', 'equalto', 'Test-IoT-Updated') | first).dhcpSettings.dhcpns == 'manual'
               - (verify_dns.json.result.data | selectattr('name', 'equalto', 'Test-IoT-Updated') | first).dhcpSettings.priDns == '1.1.1.1'
