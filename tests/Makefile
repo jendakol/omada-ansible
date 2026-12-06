@@ -1,11 +1,13 @@
 # Makefile for Omada Ansible Test Suite
 
-.PHONY: help setup test test-all teardown clean
+.PHONY: help setup check idempotence test test-all teardown clean
 
 help:
 	@echo "Omada Ansible Test Suite"
 	@echo ""
 	@echo "Available targets:"
+	@echo "  make check     - Offline checks (syntax-check + service unit tests, Docker only)"
+	@echo "  make idempotence - Full integration twice; 2nd run must report changed=0"
 	@echo "  make setup     - Start test environment"
 	@echo "  make test      - Run all tests"
 	@echo "  make test-01   - Run controller auth test"
@@ -20,6 +22,12 @@ help:
 	@echo "  make teardown  - Stop test environment"
 	@echo "  make clean     - Stop and remove all data"
 	@echo ""
+
+check:
+	./check.sh
+
+idempotence:
+	./idempotence.sh
 
 setup:
 	./setup-test-env.sh

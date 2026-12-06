@@ -4,6 +4,14 @@ Comprehensive test suite for validating Omada SDN Ansible playbooks against a pr
 
 ## Quick Start
 
+Offline checks (no controller needed, only Docker) - run before every commit:
+
+```bash
+make -C tests check   # or ./tests/check.sh
+```
+
+Runs `ansible-playbook --syntax-check` for `playbooks/site.yml` and every `tests/playbooks/*.yml`, then the `service/` pytest suite. Takes about a minute.
+
 ```bash
 # Setup isolated test site
 ./tests/setup-test-site.sh
@@ -115,6 +123,15 @@ Each test verifies the complete resource lifecycle:
    - Re-runs role with same config
    - Verifies no unnecessary changes made
    - Confirms true idempotent behavior
+
+The per-test phases only assert that controller state did not change. For a stricter check run
+`make idempotence` (`./idempotence.sh`): setup site, full integration twice, and the second
+`PLAY RECAP` must show `changed=0` (any write counts, e.g. an unconditional PUT). Failing tasks are listed
+by name; logs go to `/tmp/omada-idempotence.*` (may contain request data). The site is cleaned up afterwards
+(`--keep-site` to keep it).
+
+Known exceptions (the controller never returns secrets, so changes cannot be detected without rewriting):
+`wifi: Update SSID` and `ppsk_profiles: Update PPSK profile` report `changed` on every run.
 
 ### Independence
 

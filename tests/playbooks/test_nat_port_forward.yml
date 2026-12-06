@@ -104,6 +104,13 @@
           include_role:
             name: port_forward
 
+        - name: Verify the module reported no changes (idempotency)
+          assert:
+            that:
+              - not omada_port_forward_result.changed
+            fail_msg: "port_forward reported changes on a converged site (not idempotent)"
+            success_msg: "✓ port_forward reported changed=false"
+
         - name: Get port forward state after idempotency check
           uri:
             url: "{{ omada_api_base }}/setting/transmission/portForwardings?currentPage=1&currentPageSize=50"

@@ -681,6 +681,12 @@ This playbook uses the local Omada Controller API (not the cloud API). Common en
 This project includes a comprehensive test suite that validates all playbook functionality against a production Omada
 controller using an isolated test site.
 
+Offline checks (syntax-check and service unit tests, Docker only, no controller needed) run before every commit:
+
+```bash
+./tests/check.sh
+```
+
 ### Enhanced Test Suite ✅
 
 **Status**: All tests passing with full lifecycle coverage

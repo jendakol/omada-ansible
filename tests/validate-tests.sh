@@ -29,7 +29,7 @@ for playbook in tests/playbooks/*.yml; do
         echo "  ✓ Syntax OK"
     else
         echo "  ✗ Syntax Error"
-        ((ERRORS++))
+        ERRORS=$((ERRORS + 1))
     fi
     echo ""
 done
