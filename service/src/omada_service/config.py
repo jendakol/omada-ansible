@@ -1,10 +1,9 @@
-from __future__ import annotations
 
 import hashlib
 import hmac
 import os
 from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 from ruamel.yaml import YAML
 
@@ -15,21 +14,21 @@ SCOPES = ("read", "edit", "apply")
 class Token:
     name: str
     sha256: str
-    scopes: List[str]
+    scopes: list[str]
 
 
 @dataclass
 class Config:
     inventory_dir: str
-    tokens: List[Token]
-    controller: Dict[str, Any] = field(default_factory=dict)
-    guards: Dict[str, Any] = field(default_factory=dict)
+    tokens: list[Token]
+    controller: dict[str, Any] = field(default_factory=dict)
+    guards: dict[str, Any] = field(default_factory=dict)
     git_enabled: bool = True
-    git_author_name: Optional[str] = None
-    git_author_email: Optional[str] = None
-    audit_log: Optional[str] = None
+    git_author_name: str | None = None
+    git_author_email: str | None = None
+    audit_log: str | None = None
 
-    def authenticate(self, presented: str) -> Optional[Token]:
+    def authenticate(self, presented: str) -> Token | None:
         digest = hashlib.sha256(presented.encode()).hexdigest()
         for t in self.tokens:
             if hmac.compare_digest(t.sha256, digest):
@@ -37,7 +36,7 @@ class Config:
         return None
 
 
-def load(path: Optional[str] = None) -> Config:
+def load(path: str | None = None) -> Config:
     path = path or os.environ.get("OMADA_API_CONFIG", "/config/omada-api.yml")
     with open(path) as f:
         raw = YAML(typ="safe").load(f) or {}
@@ -45,7 +44,7 @@ def load(path: Optional[str] = None) -> Config:
     for t in raw.get("tokens") or []:
         bad = set(t.get("scopes") or []) - set(SCOPES)
         if bad:
-            raise ValueError("token %s: unknown scopes %s" % (t.get("name"), sorted(bad)))
+            raise ValueError(f"token {t.get('name')}: unknown scopes {sorted(bad)}")
         tokens.append(Token(t["name"], t["sha256"].lower(), list(t.get("scopes") or [])))
     if not tokens:
         raise ValueError("no tokens configured")

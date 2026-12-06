@@ -41,7 +41,7 @@ FILES = {
 
 def git(repo, *args):
     return subprocess.run(["git", "-C", str(repo)] + list(args), check=True, stdout=subprocess.PIPE,
-                          universal_newlines=True).stdout
+                          text=True).stdout
 
 
 @pytest.fixture

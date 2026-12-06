@@ -1,24 +1,24 @@
-from typing import Any, Dict, List, Optional
+from dataclasses import dataclass, field
+from typing import Any, Literal
 
 
 class InventoryError(ValueError):
     """Inventory (YAML) content cannot be mapped to the controller."""
 
 
-class Change(object):
+@dataclass
+class Change:
     """One planned controller operation."""
 
-    def __init__(self, action: str, resource: str, name: str, obj_id: Optional[str] = None,
-                 fields: Optional[Dict[str, List[Any]]] = None, payload: Optional[Dict[str, Any]] = None):
-        self.action = action  # create | update | delete
-        self.resource = resource
-        self.name = name
-        self.id = obj_id
-        self.fields = fields or {}
-        self.payload = payload
+    action: Literal["create", "update", "delete"]
+    resource: str
+    name: str
+    id: str | None = None
+    fields: dict[str, list[Any]] = field(default_factory=dict)  # field -> [old, new]
+    payload: dict[str, Any] | None = None
 
-    def to_dict(self) -> Dict[str, Any]:
-        d = {"action": self.action, "resource": self.resource, "name": self.name}  # type: Dict[str, Any]
+    def to_dict(self) -> dict[str, Any]:
+        d: dict[str, Any] = {"action": self.action, "resource": self.resource, "name": self.name}
         if self.id:
             d["id"] = self.id
         if self.fields:
@@ -26,6 +26,3 @@ class Change(object):
         if self.payload is not None:
             d["payload"] = self.payload
         return d
-
-    def __repr__(self) -> str:
-        return "Change(%s %s %r)" % (self.action, self.resource, self.name)

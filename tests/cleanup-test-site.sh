@@ -39,6 +39,7 @@ if [ -f "$VAULT_PASS_FILE" ] && [ -f "$VAULT_FILE" ]; then
 fi
 
 # Run cleanup playbook
+RUNNER_IMAGE=$("$(dirname "$0")/../runner/build.sh")
 docker run --rm \
   --network host \
   -e ANSIBLE_REMOTE_TMP=/tmp \
@@ -48,7 +49,7 @@ docker run --rm \
   -v "$ANSIBLE_DIR:/ansible" \
   $VAULT_VOLUME \
   -w /ansible/tests \
-  quay.io/ansible/ansible-runner \
+  "$RUNNER_IMAGE" \
   ansible-playbook playbooks/00_cleanup_test_site.yml \
   -i inventories/test/hosts.yml \
   $VAULT_ARGS

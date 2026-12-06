@@ -1,11 +1,11 @@
 """Edit -> plan -> apply -> commit workflow over the YAML inventory (service side)."""
-from __future__ import annotations
 
 import threading
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Set
+from typing import Any
 
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 
@@ -44,10 +44,10 @@ def _styled(key: str, value: Any, old: Any) -> Any:
     return DoubleQuotedScalarString(value)
 
 
-class Engine(object):
-    def __init__(self, inventory_dir: str, controller: Optional[Dict[str, Any]] = None,
-                 guards: Optional[Dict[str, Any]] = None, git: Optional[Git] = None,
-                 client_factory: Optional[Callable[[Dict[str, Any]], OmadaClient]] = None):
+class Engine:
+    def __init__(self, inventory_dir: str, controller: dict[str, Any] | None = None,
+                 guards: dict[str, Any] | None = None, git: Git | None = None,
+                 client_factory: Callable[[dict[str, Any]], OmadaClient] | None = None):
         self.inv = Inventory(inventory_dir)
         self.controller_overrides = controller or {}
         self.guards = guards or {}
@@ -55,38 +55,38 @@ class Engine(object):
         self.client_factory = client_factory or (lambda s: OmadaClient(
             s["url"], s["username"], s["password"], s["site"], s["verify_ssl"]))
         self.lock = threading.RLock()
-        self.plans = {}  # type: Dict[str, Dict[str, Any]]
-        self.touched = set()  # type: Set[Path]
+        self.plans: dict[str, dict[str, Any]] = {}
+        self.touched: set[Path] = set()
 
     # -- read ----------------------------------------------------------------
 
-    def _pf_allowed(self) -> Optional[List[Any]]:
+    def _pf_allowed(self) -> list[Any] | None:
         return (self.guards.get("port_forward") or {}).get("allowed_external_ports")
 
-    def list_port_forwards(self) -> List[Dict[str, Any]]:
+    def list_port_forwards(self) -> list[dict[str, Any]]:
         with self.lock:
             self.inv.reload()
             return plain(self.inv.get(pf.INVENTORY_KEY) or [])
 
-    def pending(self) -> Dict[str, Any]:
+    def pending(self) -> dict[str, Any]:
         """Uncommitted inventory changes (git diff of the managed files)."""
         with self.lock:
             files = self._managed_files()
             return {"files": [str(p) for p in (self.git.dirty(files) if self.git else [])],
                     "diff": self.git.diff(files) if self.git else ""}
 
-    def _managed_files(self) -> List[Path]:
+    def _managed_files(self) -> list[Path]:
         return sorted(set(self.inv.file_for(k, PF_FILE) for k in PF_KEYS) | self.touched)
 
     # -- edit ----------------------------------------------------------------
 
-    def _check_rules(self, rules: List[Dict[str, Any]]) -> None:
+    def _check_rules(self, rules: list[dict[str, Any]]) -> None:
         desired = pf.validate_rules(rules, plain(self.inv.get("devices")))
         bad = pf.guard_violations(desired, self._pf_allowed())
         if bad:
             raise GuardError("; ".join(bad))
 
-    def upsert_port_forward(self, name: str, fields: Dict[str, Any]) -> Dict[str, Any]:
+    def upsert_port_forward(self, name: str, fields: dict[str, Any]) -> dict[str, Any]:
         """Create or patch a rule; a field set to None is removed."""
         if not name:
             raise InventoryError("name is required")
@@ -107,7 +107,7 @@ class Engine(object):
             self._check_rules([merged if r.get("name") == name else r for r in rules]
                               + ([] if existing else [merged]))
 
-            def mutate(seq: List[Any]) -> None:
+            def mutate(seq: list[Any]) -> None:
                 for item in seq:
                     if item.get("name") == name:
                         for k in list(item.keys()):
@@ -124,14 +124,14 @@ class Engine(object):
             self.touched.add(path)
             return {"action": "updated" if existing else "created", "file": path.name, "rule": merged}
 
-    def delete_port_forward(self, name: str) -> Dict[str, Any]:
+    def delete_port_forward(self, name: str) -> dict[str, Any]:
         with self.lock:
             self.inv.reload()
             rules = plain(self.inv.get(pf.INVENTORY_KEY) or [])
             if not any(r.get("name") == name for r in rules):
                 raise NotFoundError(name)
 
-            def mutate(seq: List[Any]) -> None:
+            def mutate(seq: list[Any]) -> None:
                 for i, item in enumerate(seq):
                     if item.get("name") == name:
                         del seq[i]
@@ -141,7 +141,7 @@ class Engine(object):
             self.touched.add(path)
             return {"action": "deleted", "file": path.name, "name": name}
 
-    def discard(self) -> Dict[str, Any]:
+    def discard(self) -> dict[str, Any]:
         """Revert uncommitted changes of files this service edited."""
         with self.lock:
             restored = self.git.restore(sorted(self.touched)) if self.git else []
@@ -151,14 +151,14 @@ class Engine(object):
 
     # -- plan / apply --------------------------------------------------------
 
-    def _compute(self, client: OmadaClient) -> Dict[str, Any]:
+    def _compute(self, client: OmadaClient) -> dict[str, Any]:
         state = pf.fetch(client)
         desired = pf.desired_state(plain(self.inv.get(pf.INVENTORY_KEY)), plain(self.inv.get("devices")),
                                    state["wan"])
         changes = pf.diff(desired, state["live"], bool(self.inv.get("omada_auto_cleanup", False)))
         return {"changes": changes, "violations": pf.guard_violations(desired, self._pf_allowed())}
 
-    def plan(self) -> Dict[str, Any]:
+    def plan(self) -> dict[str, Any]:
         with self.lock:
             self.inv.reload()
             settings = controller_settings(self.inv, self.controller_overrides)
@@ -179,11 +179,11 @@ class Engine(object):
             self.plans[plan["id"]] = plan
             return plan
 
-    def apply(self, plan_id: str, message: Optional[str] = None) -> Dict[str, Any]:
+    def apply(self, plan_id: str, message: str | None = None) -> dict[str, Any]:
         with self.lock:
             plan = self.plans.get(plan_id)
             if plan is None or time.time() - plan["created"] >= PLAN_TTL:
-                raise NotFoundError("plan %s not found or expired" % plan_id)
+                raise NotFoundError(f"plan {plan_id} not found or expired")
             if plan["violations"]:
                 raise GuardError("; ".join(plan["violations"]))
             self.inv.reload()
@@ -201,7 +201,7 @@ class Engine(object):
             result["git"] = self._commit(applied, message)
             return result
 
-    def _commit(self, applied: List[Dict[str, Any]], message: Optional[str]) -> Dict[str, Any]:
+    def _commit(self, applied: list[dict[str, Any]], message: str | None) -> dict[str, Any]:
         if not self.git:
             return {"committed": False, "reason": "git disabled"}
         files = sorted(self.touched)
@@ -213,13 +213,13 @@ class Engine(object):
         self.touched.clear()
         untouched = [p for p in self.git.dirty(self._managed_files()) if p not in files]
         if untouched:
-            res["warning"] = "applied uncommitted changes not made by this service: %s" % ", ".join(
-                p.name for p in untouched)
+            names = ", ".join(p.name for p in untouched)
+            res["warning"] = f"applied uncommitted changes not made by this service: {names}"
         return res
 
     @staticmethod
-    def _message(applied: List[Dict[str, Any]]) -> str:
+    def _message(applied: list[dict[str, Any]]) -> str:
         if not applied:
             return "omada: update port forwarding inventory"
-        parts = ["%s %s" % (c["action"], c["name"]) for c in applied]
+        parts = [f"{c['action']} {c['name']}" for c in applied]
         return "omada: port_forward " + ", ".join(parts)

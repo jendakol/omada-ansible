@@ -1,7 +1,9 @@
 """NAT port forwarding: inventory -> API mapping, diff and apply."""
 
 import re
-from typing import Any, Dict, Iterable, List, Optional
+from collections.abc import Iterable
+from dataclasses import dataclass
+from typing import Any
 
 from .changes import Change, InventoryError
 from .client import OmadaClient
@@ -18,13 +20,13 @@ MANAGED = ("status", "externalPort", "forwardIp", "forwardPort", "protocol", "dM
 LIST_FIELDS = ("interfaceWanPortId", "virtualWanId")
 
 
-class WanInfo(object):
-    def __init__(self, all_ids: List[str], by_name: Dict[str, str]):
-        self.all_ids = all_ids
-        self.by_name = by_name
+@dataclass
+class WanInfo:
+    all_ids: list[str]
+    by_name: dict[str, str]
 
     @classmethod
-    def from_api(cls, result: Dict[str, Any]) -> "WanInfo":
+    def from_api(cls, result: dict[str, Any]) -> "WanInfo":
         by_name = {p["portName"]: p["portUuid"] for p in result.get("wanPortSettings") or []
                    if p.get("portName") and p.get("portUuid")}
         return cls(list(result.get("portUuids") or []), by_name)
@@ -33,27 +35,27 @@ class WanInfo(object):
 def _port(rule_name: str, key: str, value: Any) -> str:
     s = str(value) if value is not None else ""
     if not PORT_RE.match(s):
-        raise InventoryError("port forward %r: invalid %s %r" % (rule_name, key, value))
+        raise InventoryError(f"port forward {rule_name!r}: invalid {key} {value!r}")
     return s
 
 
-def _wan_ids(rule: Dict[str, Any], wan: WanInfo) -> List[str]:
+def _wan_ids(rule: dict[str, Any], wan: WanInfo) -> list[str]:
     name = rule["name"]
     names = rule.get("wan_interfaces") or ([rule["wan_interface"]] if rule.get("wan_interface") else [])
     if names:
         missing = [n for n in names if n not in wan.by_name]
         if missing:
-            raise InventoryError("port forward %r: unknown WAN interface(s) %s, available: %s"
-                                 % (name, ", ".join(missing), ", ".join(sorted(wan.by_name))))
+            raise InventoryError(f"port forward {name!r}: unknown WAN interface(s) {', '.join(missing)}, "
+                                 f"available: {', '.join(sorted(wan.by_name))}")
         return [wan.by_name[n] for n in names]
     if rule.get("interface_wan_port_ids"):
         return list(rule["interface_wan_port_ids"])
     if not wan.all_ids:
-        raise InventoryError("port forward %r: no WAN interfaces detected on the controller" % name)
+        raise InventoryError(f"port forward {name!r}: no WAN interfaces detected on the controller")
     return list(wan.all_ids)
 
 
-def desired_payload(rule: Dict[str, Any], devices: Dict[str, str], wan: WanInfo) -> Dict[str, Any]:
+def desired_payload(rule: dict[str, Any], devices: dict[str, str], wan: WanInfo) -> dict[str, Any]:
     """Map one inventory rule to the controller payload (same mapping as the former Ansible role)."""
     name = rule.get("name")
     if not name:
@@ -63,13 +65,12 @@ def desired_payload(rule: Dict[str, Any], devices: Dict[str, str], wan: WanInfo)
     elif rule.get("forward_device"):
         ip = devices.get(rule["forward_device"], "")
         if not ip:
-            raise InventoryError("port forward %r: device %r not found or has no ip"
-                                 % (name, rule["forward_device"]))
+            raise InventoryError(f"port forward {name!r}: device {rule['forward_device']!r} not found or has no ip")
     else:
-        raise InventoryError("port forward %r: forward_ip or forward_device is required" % name)
+        raise InventoryError(f"port forward {name!r}: forward_ip or forward_device is required")
     proto = str(rule.get("protocol", "tcp")).lower()
     if proto not in PROTOCOLS:
-        raise InventoryError("port forward %r: invalid protocol %r" % (name, rule.get("protocol")))
+        raise InventoryError(f"port forward {name!r}: invalid protocol {rule.get('protocol')!r}")
     return {
         "name": name,
         "status": bool(rule.get("enabled", True)),
@@ -84,17 +85,17 @@ def desired_payload(rule: Dict[str, Any], devices: Dict[str, str], wan: WanInfo)
     }
 
 
-def device_ip_map(devices: Optional[Iterable[Dict[str, Any]]]) -> Dict[str, str]:
+def device_ip_map(devices: Iterable[dict[str, Any]] | None) -> dict[str, str]:
     return {d["name"]: str(d["ip"]) for d in devices or [] if d.get("name") and d.get("ip")}
 
 
-def desired_state(rules: Optional[List[Dict[str, Any]]], devices: Optional[Iterable[Dict[str, Any]]],
-                  wan: WanInfo) -> List[Dict[str, Any]]:
+def desired_state(rules: list[dict[str, Any]] | None, devices: Iterable[dict[str, Any]] | None,
+                  wan: WanInfo) -> list[dict[str, Any]]:
     rules = rules or []
     seen = set()
     for r in rules:
         if r.get("name") in seen:
-            raise InventoryError("port forward %r defined twice" % r.get("name"))
+            raise InventoryError(f"port forward {r.get('name')!r} defined twice")
         seen.add(r.get("name"))
     dev = device_ip_map(devices)
     return [desired_payload(r, dev, wan) for r in rules]
@@ -109,29 +110,25 @@ EXCLUSIVE = {"forward_ip": "forward_device", "forward_device": "forward_ip",
              "wan_interfaces": "wan_interface", "wan_interface": "wan_interfaces"}
 
 
-class _AnyWan(WanInfo):
-    """WAN info that accepts any interface name (static validation without a controller)."""
+class _AnyName(dict):
+    """Accepts any WAN interface name (static validation without a controller)."""
 
-    class _Names(dict):
-        def __contains__(self, key: object) -> bool:
-            return True
+    def __contains__(self, key: object) -> bool:
+        return True
 
-        def __getitem__(self, key: str) -> str:
-            return key
-
-    def __init__(self) -> None:
-        super().__init__(["*"], self._Names())
+    def __getitem__(self, key: str) -> str:
+        return key
 
 
-def validate_rules(rules: List[Dict[str, Any]], devices: Optional[Iterable[Dict[str, Any]]]) -> List[Dict[str, Any]]:
+def validate_rules(rules: list[dict[str, Any]], devices: Iterable[dict[str, Any]] | None) -> list[dict[str, Any]]:
     """Validate inventory rules without contacting the controller (WAN names are checked at plan time)."""
     for r in rules:
         unknown = sorted(set(r) - set(RULE_KEYS))
         if unknown:
-            raise InventoryError("port forward %r: unknown key(s) %s" % (r.get("name"), ", ".join(unknown)))
+            raise InventoryError(f"port forward {r.get('name')!r}: unknown key(s) {', '.join(unknown)}")
         if r.get("forward_ip") and r.get("forward_device"):
-            raise InventoryError("port forward %r: use forward_ip or forward_device, not both" % r.get("name"))
-    return desired_state(rules, devices, _AnyWan())
+            raise InventoryError(f"port forward {r.get('name')!r}: use forward_ip or forward_device, not both")
+    return desired_state(rules, devices, WanInfo(["*"], _AnyName()))
 
 
 def _norm(field: str, value: Any) -> Any:
@@ -146,15 +143,15 @@ def _norm(field: str, value: Any) -> Any:
     return value
 
 
-def diff(desired: List[Dict[str, Any]], live: List[Dict[str, Any]], cleanup: bool) -> List[Change]:
-    by_name = {}  # type: Dict[str, Dict[str, Any]]
-    extra = []  # type: List[Dict[str, Any]]
+def diff(desired: list[dict[str, Any]], live: list[dict[str, Any]], cleanup: bool) -> list[Change]:
+    by_name: dict[str, dict[str, Any]] = {}
+    extra: list[dict[str, Any]] = []
     for obj in live:
         if obj.get("name") in by_name:
             extra.append(obj)  # duplicate name on the controller
         else:
             by_name[obj.get("name")] = obj
-    changes = []  # type: List[Change]
+    changes: list[Change] = []
     wanted = set()
     for want in desired:
         wanted.add(want["name"])
@@ -168,7 +165,7 @@ def diff(desired: List[Dict[str, Any]], live: List[Dict[str, Any]], cleanup: boo
             if old != new:
                 fields[f] = [old, new]
         if fields:
-            changes.append(Change("update", RESOURCE, want["name"], have.get("id"), fields, want))
+            changes.append(Change("update", RESOURCE, want["name"], have.get("id"), fields, payload=want))
     if cleanup:
         stale = [o for o in by_name.values() if o.get("name") not in wanted] + extra
         for obj in stale:
@@ -176,16 +173,16 @@ def diff(desired: List[Dict[str, Any]], live: List[Dict[str, Any]], cleanup: boo
     return changes
 
 
-def guard_violations(desired: List[Dict[str, Any]], allowed_external_ports: Optional[List[Any]]) -> List[str]:
+def guard_violations(desired: list[dict[str, Any]], allowed_external_ports: list[Any] | None) -> list[str]:
     """Enabled rules exposing an external port outside the allowlist (None = no guard)."""
     if allowed_external_ports is None:
         return []
     allowed = set(str(p) for p in allowed_external_ports)
-    return ["port forward %r exposes external port %s which is not in the allowlist" % (d["name"], d["externalPort"])
+    return [f"port forward {d['name']!r} exposes external port {d['externalPort']} which is not in the allowlist"
             for d in desired if d["status"] and d["externalPort"] not in allowed]
 
 
-def fetch(client: OmadaClient) -> Dict[str, Any]:
+def fetch(client: OmadaClient) -> dict[str, Any]:
     """Live rules + WAN info."""
     return {
         "live": client.get_paged(PATH),
@@ -193,7 +190,7 @@ def fetch(client: OmadaClient) -> Dict[str, Any]:
     }
 
 
-def apply(client: OmadaClient, changes: List[Change]) -> List[Dict[str, Any]]:
+def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
     """Create/update first, delete last (so traffic never loses a rule that is only renamed)."""
     done = []
     ordered = [c for c in changes if c.action != "delete"] + [c for c in changes if c.action == "delete"]
@@ -201,8 +198,8 @@ def apply(client: OmadaClient, changes: List[Change]) -> List[Dict[str, Any]]:
         if c.action == "create":
             client.site_request("POST", PATH, json=c.payload)
         elif c.action == "update":
-            client.site_request("PUT", "%s/%s" % (PATH, c.id), json=c.payload)
+            client.site_request("PUT", f"{PATH}/{c.id}", json=c.payload)
         elif c.action == "delete":
-            client.site_request("DELETE", "%s/%s" % (PATH, c.id))
+            client.site_request("DELETE", f"{PATH}/{c.id}")
         done.append(c.to_dict())
     return done

@@ -59,6 +59,7 @@ fi
 
 # Run the test with Docker
 # Uses host network to access production controller
+RUNNER_IMAGE=$("$(dirname "$0")/../runner/build.sh")
 docker run --rm \
   --network host \
   -e ANSIBLE_REMOTE_TMP=/tmp \
@@ -68,7 +69,7 @@ docker run --rm \
   -v $(pwd):/ansible \
   $VAULT_VOLUME \
   -w /ansible/tests \
-  quay.io/ansible/ansible-runner \
+  "$RUNNER_IMAGE" \
   ansible-playbook "playbooks/$(basename $PLAYBOOK)" \
   -i inventories/test/hosts.yml \
   $VAULT_ARGS \

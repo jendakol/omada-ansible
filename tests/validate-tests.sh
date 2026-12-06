@@ -3,6 +3,8 @@
 
 set -e
 
+RUNNER_IMAGE=$("$(dirname "$0")/../runner/build.sh")
+
 echo "========================================="
 echo "Validating Test Playbooks"
 echo "========================================="
@@ -18,7 +20,7 @@ for playbook in tests/playbooks/*.yml; do
       -e ANSIBLE_CONFIG=/ansible/tests/ansible.cfg \
       -v $(pwd):/ansible \
       -w /ansible/tests \
-      quay.io/ansible/ansible-runner \
+      "$RUNNER_IMAGE" \
       ansible-playbook "playbooks/$(basename $playbook)" \
       -i inventories/test/hosts.yml \
       --syntax-check 2>&1

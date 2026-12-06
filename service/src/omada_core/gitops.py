@@ -1,18 +1,16 @@
 """Commit inventory files after a successful apply. Never pushes."""
-from __future__ import annotations
 
 import os
 import subprocess
 from pathlib import Path
-from typing import Dict, List, Optional
 
 
 class GitError(RuntimeError):
     pass
 
 
-class Git(object):
-    def __init__(self, workdir: str, author_name: Optional[str] = None, author_email: Optional[str] = None):
+class Git:
+    def __init__(self, workdir: str, author_name: str | None = None, author_email: str | None = None):
         self.workdir = str(workdir)
         self.env = dict(os.environ)
         if author_name:
@@ -25,22 +23,22 @@ class Git(object):
     def _run(self, *args: str) -> str:
         # safe.directory: the repo is owned by the host user, the container may differ
         cmd = ["git", "-c", "safe.directory=*", "-C", self.workdir] + list(args)
-        p = subprocess.run(cmd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+        p = subprocess.run(cmd, env=self.env, capture_output=True, text=True)
         if p.returncode != 0:
-            raise GitError("git %s: %s" % (" ".join(args), p.stderr.strip()))
+            raise GitError(f"git {' '.join(args)}: {p.stderr.strip()}")
         return p.stdout
 
     def _rel(self, path: Path) -> str:
         return os.path.relpath(str(Path(path).resolve()), str(self.root))
 
-    def dirty(self, paths: List[Path]) -> List[Path]:
+    def dirty(self, paths: list[Path]) -> list[Path]:
         if not paths:
             return []
         out = self._run("status", "--porcelain", "--untracked-files=all", "--", *[self._rel(p) for p in paths])
         changed = set(line[3:].strip() for line in out.splitlines())
         return [p for p in paths if self._rel(p) in changed]
 
-    def diff(self, paths: List[Path]) -> str:
+    def diff(self, paths: list[Path]) -> str:
         if not paths:
             return ""
         rel = [self._rel(p) for p in paths]
@@ -48,10 +46,10 @@ class Git(object):
         out = self._run("diff", "HEAD", "--", *tracked) if tracked else ""
         for r in rel:
             if r not in tracked and (self.root / r).exists():
-                out += "new file %s\n" % r
+                out += f"new file {r}\n"
         return out
 
-    def commit(self, paths: List[Path], message: str) -> Dict[str, object]:
+    def commit(self, paths: list[Path], message: str) -> dict[str, object]:
         """Commit exactly `paths` (other staged/dirty files are left alone)."""
         paths = self.dirty(paths)
         if not paths:
@@ -62,7 +60,7 @@ class Git(object):
         sha = self._run("rev-parse", "HEAD").strip()
         return {"committed": True, "sha": sha, "files": rel}
 
-    def restore(self, paths: List[Path]) -> List[str]:
+    def restore(self, paths: list[Path]) -> list[str]:
         """Drop uncommitted changes of `paths` (tracked files only)."""
         rel = [self._rel(p) for p in self.dirty(paths)]
         tracked = self._run("ls-files", "--", *rel).split() if rel else []

@@ -2,9 +2,9 @@ import hashlib
 import json
 
 import pytest
+from fakes import FakeController, live_rule
 from fastapi.testclient import TestClient
 
-from fakes import FakeController, live_rule
 from omada_core.engine import Engine
 from omada_core.gitops import Git
 from omada_service.app import create_app

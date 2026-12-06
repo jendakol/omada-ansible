@@ -5,8 +5,8 @@ Fast path for changing the Omada setup without waiting for a full Ansible run.
 - **`omada_core`**: a Python library that talks to the controller API v2 in **one session**: it fetches live
   state once, diffs it with the inventory, and writes only what differs.
   The Ansible modules (`playbooks/roles/*/library`) use it too, so the logic is shared.
-  The parts Ansible imports (`client`, `changes`, resource modules) must stay **Python 3.6 compatible**
-  and depend only on `requests`, because the `ansible-runner` image runs modules with platform-python 3.6.
+  The parts Ansible imports (`client`, `changes`, resource modules) depend only on `requests`.
+  Requires Python 3.13+; Ansible runs in the [`runner/`](../runner/Dockerfile) image.
 - **`omada-api`**: a Docker service exposing the same operations as a **REST API** (`/api/v1`) and an
   **MCP server** (`/mcp`, streamable HTTP).
 
@@ -103,10 +103,4 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[service,test]'
 .venv/bin/pytest
 ```
 
-The tests use an in-memory fake controller and a throwaway git repo. To check Python 3.6 compatibility of the
-Ansible-facing part:
-
-```bash
-docker run --rm -v "$PWD":/svc:ro quay.io/ansible/ansible-runner \
-  /usr/libexec/platform-python -c "import sys; sys.path.insert(0, '/svc/src'); import omada_core.port_forward"
-```
+The tests use an in-memory fake controller and a throwaway git repo.

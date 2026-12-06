@@ -1,7 +1,7 @@
 import pytest
-
 from conftest import PF_YAML, git
 from fakes import FakeController, live_rule
+
 from omada_core.changes import InventoryError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git

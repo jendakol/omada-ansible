@@ -1,10 +1,9 @@
 """omada-api: REST (/api/v1) + MCP (/mcp) over the YAML inventory."""
-from __future__ import annotations
 
 import contextlib
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from typing import Any
 
 import anyio
 from fastapi import FastAPI, HTTPException, Request
@@ -34,17 +33,17 @@ ERRORS = [
 
 class ApplyRequest(BaseModel):
     plan_id: str
-    message: Optional[str] = None
+    message: str | None = None
 
 
-class AuthMiddleware(object):
+class AuthMiddleware:
     """Bearer token check for /api and /mcp; sets current_token for scope checks."""
 
     def __init__(self, app: Any, conf: cfg.Config):
         self.app = app
         self.conf = conf
 
-    async def __call__(self, scope: Dict[str, Any], receive: Any, send: Any) -> None:
+    async def __call__(self, scope: dict[str, Any], receive: Any, send: Any) -> None:
         if scope["type"] != "http" or not scope["path"].startswith(("/api/", "/mcp")):
             return await self.app(scope, receive, send)
         headers = dict(scope.get("headers") or [])
@@ -70,19 +69,19 @@ def build_mcp(ops: Ops) -> MCPServer:
         try:
             return await anyio.to_thread.run_sync(fn, *args)
         except tuple(e for e, _ in ERRORS) as e:
-            raise ToolError("%s: %s" % (type(e).__name__, str(e).strip("'\""))) from e
+            raise ToolError(f"{type(e).__name__}: {str(e).strip('\'"')}") from e
 
     @mcp.tool()
-    async def list_port_forwards() -> List[Dict[str, Any]]:
+    async def list_port_forwards() -> list[dict[str, Any]]:
         """List NAT port forwarding rules as defined in the inventory (YAML)."""
         return await run(ops.list_port_forwards)
 
     @mcp.tool()
-    async def set_port_forward(name: str, enabled: Optional[bool] = None, external_port: Optional[str] = None,
-                               forward_port: Optional[str] = None, protocol: Optional[str] = None,
-                               forward_device: Optional[str] = None, forward_ip: Optional[str] = None,
-                               wan_interfaces: Optional[List[str]] = None, description: Optional[str] = None,
-                               remove: Optional[List[str]] = None) -> Dict[str, Any]:
+    async def set_port_forward(name: str, enabled: bool | None = None, external_port: str | None = None,
+                               forward_port: str | None = None, protocol: str | None = None,
+                               forward_device: str | None = None, forward_ip: str | None = None,
+                               wan_interfaces: list[str] | None = None, description: str | None = None,
+                               remove: list[str] | None = None) -> dict[str, Any]:
         """Create or update a port forwarding rule in the inventory (YAML only, nothing is applied).
 
         Only the given fields change. `remove` lists field names to delete from the rule.
@@ -98,28 +97,28 @@ def build_mcp(ops: Ops) -> MCPServer:
         return await run(ops.set_port_forward, name, PortForwardFields(**given))
 
     @mcp.tool()
-    async def delete_port_forward(name: str) -> Dict[str, Any]:
+    async def delete_port_forward(name: str) -> dict[str, Any]:
         """Remove a port forwarding rule from the inventory (YAML only; apply deletes it on the controller)."""
         return await run(ops.delete_port_forward, name)
 
     @mcp.tool()
-    async def pending_changes() -> Dict[str, Any]:
+    async def pending_changes() -> dict[str, Any]:
         """Uncommitted inventory edits as a git diff."""
         return await run(ops.pending)
 
     @mcp.tool()
-    async def discard_changes() -> Dict[str, Any]:
+    async def discard_changes() -> dict[str, Any]:
         """Revert uncommitted inventory files edited through this service (git checkout)."""
         return await run(ops.discard)
 
     @mcp.tool()
-    async def plan() -> Dict[str, Any]:
+    async def plan() -> dict[str, Any]:
         """Compare the inventory with the live controller and return the planned changes and a plan_id.
         Read-only. Show the changes to the user before calling apply."""
         return await run(ops.plan)
 
     @mcp.tool()
-    async def apply(plan_id: str, message: Optional[str] = None) -> Dict[str, Any]:
+    async def apply(plan_id: str, message: str | None = None) -> dict[str, Any]:
         """Apply a plan to the live controller, then commit the edited inventory files (no push).
         Fails with a conflict if the inventory or the controller changed since the plan."""
         return await run(ops.apply, plan_id, message)
@@ -127,7 +126,7 @@ def build_mcp(ops: Ops) -> MCPServer:
     return mcp
 
 
-def create_app(conf: Optional[cfg.Config] = None, engine: Optional[Engine] = None) -> Any:
+def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> Any:
     conf = conf or cfg.load()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if engine is None:
@@ -150,42 +149,42 @@ def create_app(conf: Optional[cfg.Config] = None, engine: Optional[Engine] = Non
         app.add_exception_handler(exc, handler)
 
     @app.get("/health")
-    def health() -> Dict[str, str]:
+    def health() -> dict[str, str]:
         return {"status": "ok"}
 
     @app.get("/api/v1/port-forwards")
-    def list_port_forwards() -> List[Dict[str, Any]]:
+    def list_port_forwards() -> list[dict[str, Any]]:
         return ops.list_port_forwards()
 
     @app.get("/api/v1/port-forwards/{name}")
-    def get_port_forward(name: str) -> Dict[str, Any]:
+    def get_port_forward(name: str) -> dict[str, Any]:
         for r in ops.list_port_forwards():
             if r.get("name") == name:
                 return r
-        raise HTTPException(404, "port forward %r not found" % name)
+        raise HTTPException(404, f"port forward {name!r} not found")
 
     @app.patch("/api/v1/port-forwards/{name}")
-    def set_port_forward(name: str, fields: PortForwardFields) -> Dict[str, Any]:
+    def set_port_forward(name: str, fields: PortForwardFields) -> dict[str, Any]:
         return ops.set_port_forward(name, fields)
 
     @app.delete("/api/v1/port-forwards/{name}")
-    def delete_port_forward(name: str) -> Dict[str, Any]:
+    def delete_port_forward(name: str) -> dict[str, Any]:
         return ops.delete_port_forward(name)
 
     @app.get("/api/v1/pending")
-    def pending() -> Dict[str, Any]:
+    def pending() -> dict[str, Any]:
         return ops.pending()
 
     @app.post("/api/v1/discard")
-    def discard() -> Dict[str, Any]:
+    def discard() -> dict[str, Any]:
         return ops.discard()
 
     @app.post("/api/v1/plan")
-    def plan() -> Dict[str, Any]:
+    def plan() -> dict[str, Any]:
         return ops.plan()
 
     @app.post("/api/v1/apply")
-    def apply(req: ApplyRequest) -> Dict[str, Any]:
+    def apply(req: ApplyRequest) -> dict[str, Any]:
         return ops.apply(req.plan_id, req.message)
 
     app.router.routes.extend(mcp_app.routes)

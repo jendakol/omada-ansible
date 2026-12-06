@@ -70,8 +70,9 @@ This project uses a **separation of concerns** approach with two repositories:
 
 ## Requirements
 
-- Ansible 2.9 or later
-- Python 3.6 or later with `yaml` module
+- Docker: `ansible-apply.sh` and the tests run Ansible in the [`runner/`](runner/Dockerfile) image
+  (Python 3.13, ansible-core 2.18, built automatically by `runner/build.sh`)
+- Or locally: ansible-core 2.18 on Python 3.13+ with `requests`
 - TP-Link Omada Controller (tested
   on [Docker image v 6.0.0.25](https://hub.docker.com/layers/mbentley/omada-controller/6.0.0.25/images/sha256-631f544e25074b89af278c276469d7cc30a967ec8a6b4be3aa3b5d678ff6e717) )
 - Network access to the Omada Controller

@@ -49,8 +49,8 @@ VAULT_VOLUME=""
 
 if [ -f "$VAULT_PASS_FILE" ]; then
   echo "Using Ansible Vault (found vault password file)"
-  VAULT_VOLUME="-v $VAULT_PASS_FILE:/root/vault_pass:ro"
-  VAULT_ARGS="--vault-password-file /root/vault_pass"
+  VAULT_VOLUME="-v $VAULT_PASS_FILE:/tmp/vault_pass:ro"
+  VAULT_ARGS="--vault-password-file /tmp/vault_pass"
 else
   echo "Running without Ansible Vault (no vault password file found)"
   echo "Vault is optional when using a private configuration repository"
@@ -64,11 +64,13 @@ else
   echo "Applying all configuration (no tags specified)"
 fi
 
-docker run --rm --add-host=host.docker.internal:host-gateway \
+RUNNER_IMAGE=$("$(dirname "$0")/runner/build.sh")
+
+docker run --rm --user "$(id -u):$(id -g)" --add-host=host.docker.internal:host-gateway \
   -e ANSIBLE_REMOTE_TMP=/tmp -e ANSIBLE_LOCAL_TMP=/tmp \
   -v $(pwd):/ansible \
   $VAULT_VOLUME \
-  -w /ansible quay.io/ansible/ansible-runner \
+  -w /ansible "$RUNNER_IMAGE" \
   ansible-playbook playbooks/site.yml \
   -i inventories/production/hosts.yml \
   $VAULT_ARGS "$@"

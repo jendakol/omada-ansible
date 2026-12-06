@@ -1,11 +1,11 @@
 """Ansible-style inventory (group_vars/all/*.yml) loading and round-trip editing."""
-from __future__ import annotations
 
 import hashlib
 import io
 import os
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any, Callable, Dict, List, Optional, Tuple
+from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
@@ -25,7 +25,7 @@ def _yaml() -> YAML:
     return y
 
 
-class Inventory(object):
+class Inventory:
     """Merged top-level vars of group_vars/all; remembers which file owns which key.
 
     Values are taken verbatim (no Jinja rendering); keys using templates are not
@@ -34,11 +34,11 @@ class Inventory(object):
 
     def __init__(self, root: str):
         self.root = Path(root)
-        self.vars = {}  # type: Dict[str, Any]
-        self.owner = {}  # type: Dict[str, Path]
+        self.vars: dict[str, Any] = {}
+        self.owner: dict[str, Path] = {}
         self.reload()
 
-    def files(self) -> List[Path]:
+    def files(self) -> list[Path]:
         d = self.root / VARS_DIR
         return sorted(p for p in d.iterdir() if p.suffix in (".yml", ".yaml") and p.is_file())
 
@@ -47,7 +47,7 @@ class Inventory(object):
         for path in self.files():
             data = _yaml().load(path.read_text()) or {}
             if not isinstance(data, dict):
-                raise InventoryError("%s: top level must be a mapping" % path.name)
+                raise InventoryError(f"{path.name}: top level must be a mapping")
             for k, v in data.items():
                 self.vars[k] = v
                 self.owner[k] = path
@@ -58,7 +58,7 @@ class Inventory(object):
     def file_for(self, key: str, fallback: str) -> Path:
         return self.owner.get(key, self.root / VARS_DIR / fallback)
 
-    def digest(self, keys: List[str]) -> str:
+    def digest(self, keys: list[str]) -> str:
         """Hash of the files holding `keys`, used as an optimistic lock between plan and apply."""
         h = hashlib.sha256()
         for path in sorted(set(self.owner[k] for k in keys if k in self.owner)):
@@ -66,13 +66,13 @@ class Inventory(object):
             h.update(path.read_bytes())
         return h.hexdigest()
 
-    def edit_list(self, key: str, fallback_file: str, fn: Callable[[List[Any]], None]) -> Path:
+    def edit_list(self, key: str, fallback_file: str, fn: Callable[[list[Any]], None]) -> Path:
         """Load the owning file round-trip, let `fn` mutate the list under `key`, write it back."""
         path = self.file_for(key, fallback_file)
         y = _yaml()
         data = y.load(path.read_text()) if path.exists() else None
         if data is None:
-            data = y.load("---\n%s: []\n" % key)
+            data = y.load(f"---\n{key}: []\n")
         if data.get(key) is None:
             data[key] = []
         _edit_seq_keeping_comments(data, key, fn)
@@ -92,7 +92,7 @@ class Inventory(object):
 # and the block above item 0 on the parent key. Re-attach those blocks by item, not by position,
 # so deleting/appending items does not shift comments onto the wrong rule.
 
-def _tail_slot(node: Any) -> Optional[Tuple[Dict[Any, list], Any, int]]:
+def _tail_slot(node: Any) -> tuple[dict[Any, list], Any, int] | None:
     if isinstance(node, CommentedMap) and len(node):
         k = list(node.keys())[-1]
         if isinstance(node[k], (CommentedMap, CommentedSeq)) and len(node[k]):
@@ -106,7 +106,7 @@ def _tail_slot(node: Any) -> Optional[Tuple[Dict[Any, list], Any, int]]:
     return None
 
 
-def _get_tail(node: Any) -> Optional[str]:
+def _get_tail(node: Any) -> str | None:
     slot = _tail_slot(node)
     if slot is None:
         return None
@@ -118,7 +118,7 @@ def _get_tail(node: Any) -> Optional[str]:
     return tok.value[1:] if tok.value.startswith("\n") else tok.value
 
 
-def _set_tail(node: Any, text: Optional[str]) -> None:
+def _set_tail(node: Any, text: str | None) -> None:
     slot = _tail_slot(node)
     if slot is None or text is None:
         return
@@ -129,11 +129,11 @@ def _set_tail(node: Any, text: Optional[str]) -> None:
     entry[pos] = CommentToken("\n" + text, CommentMark(0), None)
 
 
-def _edit_seq_keeping_comments(data: Any, key: str, fn: Callable[[List[Any]], None]) -> None:
+def _edit_seq_keeping_comments(data: Any, key: str, fn: Callable[[list[Any]], None]) -> None:
     seq = data[key]
     before = list(seq)
     # headers[i] = comment block above item i (i > 0); trailer = block after the last item
-    headers = {}  # type: Dict[int, Optional[str]]
+    headers: dict[int, str | None] = {}
     tails = [_get_tail(item) for item in before]
     for i in range(1, len(before)):
         headers[id(before[i])] = tails[i - 1]
@@ -182,7 +182,7 @@ def plain(value: Any) -> Any:
     return value
 
 
-def controller_settings(inv: Inventory, overrides: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+def controller_settings(inv: Inventory, overrides: dict[str, Any] | None = None) -> dict[str, Any]:
     o = overrides or {}
     s = {
         "url": o.get("url") or inv.get("omada_controller_url"),
@@ -193,5 +193,5 @@ def controller_settings(inv: Inventory, overrides: Optional[Dict[str, Any]] = No
     }
     missing = [k for k, v in s.items() if v in (None, "")]
     if missing:
-        raise InventoryError("controller settings missing: %s" % ", ".join(missing))
+        raise InventoryError(f"controller settings missing: {', '.join(missing)}")
     return {k: plain(v) for k, v in s.items()}

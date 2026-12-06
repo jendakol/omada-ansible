@@ -1,6 +1,5 @@
 #!/usr/bin/python
 """Sync NAT port forwarding rules in one controller session (uses omada_core from service/src)."""
-from __future__ import absolute_import, division, print_function
 
 DOCUMENTATION = r"""
 module: omada_port_forward
@@ -29,7 +28,7 @@ try:
     from omada_core.changes import InventoryError
     from omada_core.client import OmadaClient, OmadaError
     IMPORT_ERROR = None
-except ImportError:
+except Exception:  # ImportError, or syntax/typing errors on an old interpreter
     IMPORT_ERROR = traceback.format_exc()
 
 
@@ -49,7 +48,8 @@ def main():
         supports_check_mode=True,
     )
     if IMPORT_ERROR:
-        module.fail_json(msg="omada_core not importable; set PYTHONPATH to <repo>/service/src", exception=IMPORT_ERROR)
+        module.fail_json(msg="omada_core not importable: needs Python >= 3.13 (runner/ image) "
+                             "and PYTHONPATH=<repo>/service/src", exception=IMPORT_ERROR)
     p = module.params
     try:
         with OmadaClient(p["url"], p["username"], p["password"], p["site"], p["verify_ssl"]) as client:
@@ -67,7 +67,7 @@ def main():
     for c in summary:
         c.pop("payload", None)
     module.exit_json(changed=bool(changes), changes=summary,
-                     diff={"before": "", "after": "\n".join("%s %s" % (c["action"], c["name"]) for c in summary)})
+                     diff={"before": "", "after": "\n".join("{} {}".format(c["action"], c["name"]) for c in summary)})
 
 
 if __name__ == "__main__":

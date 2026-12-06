@@ -1,7 +1,7 @@
 """Mapping/diff tests; must also pass on Python 3.8 (Ansible runner image)."""
 import pytest
-
 from fakes import WAN1, WAN2, WAN_RESULT, live_rule
+
 from omada_core import port_forward as pf
 from omada_core.changes import InventoryError
 

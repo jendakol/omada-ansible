@@ -15,7 +15,7 @@
     allowed_external_ports: "{{ omada_port_forward_allowed_external_ports | default(omit) }}"
   environment:
     PYTHONPATH: "{{ role_path }}/../../../service/src"
-    PYTHONDONTWRITEBYTECODE: "1"  # runner is root; avoid root-owned __pycache__ in the checkout
+    PYTHONDONTWRITEBYTECODE: "1"  # no __pycache__ in the (mounted) checkout
   register: omada_port_forward_result
   tags: [port_forward, cleanup]
 

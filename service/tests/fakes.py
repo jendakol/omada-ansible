@@ -21,7 +21,7 @@ def live_rule(name, ext, ip="192.0.2.10", fwd=None, proto=1, wans=(WAN2,), obj_i
     }
 
 
-class FakeController(object):
+class FakeController:
     def __init__(self, rules=None):
         self.rules = [copy.deepcopy(r) for r in rules or []]
         self.calls = []
@@ -47,7 +47,7 @@ class FakeController(object):
         if path == pf.WAN_PATH:
             return copy.deepcopy(WAN_RESULT)
         if method == "POST":
-            obj = dict(json, id="new-%d" % next(self._ids))
+            obj = dict(json, id=f"new-{next(self._ids)}")
             self.rules.append(obj)
             return obj
         obj_id = path.rsplit("/", 1)[1]
