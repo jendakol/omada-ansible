@@ -1,0 +1,57 @@
+---
+# Auto-cleanup for wifi: deletes objects missing from the config.
+# Runs at the end of main.yml, or (omada_cleanup_deferred) after all roles in reverse dependency order.
+# Relies on facts set by main.yml in the same play.
+
+- name: Build list of SSIDs to keep
+  set_fact:
+    _ssid_names_to_keep: "{{ wifi_ssids | map(attribute='name') | list }}"
+  when: wifi_ssids is defined and omada_auto_cleanup | default(false)
+  tags: [wifi, cleanup]
+
+- name: Find SSIDs not in config
+  set_fact:
+    _ssids_to_delete: >-
+      {{
+        omada_ssids_existing | default([])
+        | selectattr('name', 'defined')
+        | rejectattr('name', 'in', _ssid_names_to_keep)
+        | list
+      }}
+  when: wifi_ssids is defined and omada_auto_cleanup | default(false) and _ssid_names_to_keep is defined
+  tags: [wifi, cleanup]
+
+- name: Warning about SSIDs to be deleted
+  debug:
+    msg:
+      - "WARNING: Auto-cleanup is enabled!"
+      - "The following SSIDs will be DELETED because they are not in the playbook:"
+      - "{{ _ssids_to_delete | map(attribute='name') | list | join(', ') }}"
+  when: wifi_ssids is defined and omada_auto_cleanup | default(false) and (_ssids_to_delete | default([]) | length > 0)
+  tags: [wifi, cleanup]
+
+- name: Delete SSIDs not defined in playbook (auto-cleanup)
+  uri:
+    url: "{{ omada_api_base }}/setting/wlans/{{ _wlan_profile_id }}/ssids/{{ item.id }}"
+    method: DELETE
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200, 204]
+    return_content: true
+  loop: "{{ _ssids_to_delete | default([]) }}"
+  loop_control:
+    label: "{{ item.name }}"
+  register: _delete_ssid_results
+  retries: "{{ omada_api_retries | default(3) }}"
+  delay: "{{ omada_api_retry_delay | default(5) }}"
+  until: (_delete_ssid_results.status | default(-1) | int) != -1 and (_delete_ssid_results.status | default(-1) | int) < 500
+  when: wifi_ssids is defined and omada_auto_cleanup | default(false) and (_ssids_to_delete | default([]) | length > 0)
+  changed_when: _delete_ssid_results.status in [200, 204]
+  failed_when: _delete_ssid_results.status not in [200, 204] or (_delete_ssid_results.json is defined and (_delete_ssid_results.json.errorCode | default(0)) != 0)
+  tags: [wifi, cleanup]
+
+- name: Summary of cleanup operations
+  debug:
+    msg: "Deleted {{ _ssids_to_delete | default([]) | length }} SSID(s) not in playbook configuration"
+  when: wifi_ssids is defined and omada_auto_cleanup | default(false) and (_ssids_to_delete | default([]) | length > 0)
+  tags: [wifi, cleanup]

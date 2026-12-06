@@ -731,10 +731,45 @@ DELETE /api/v2/sites/{siteId}
 
 ## WireGuard VPN
 
+Endpoints verified on a site without a gateway device (`/setting/vpn/wireguard` returns
+`errorCode -1600 Unsupported request path`).
+
 ### List WireGuard Servers
 ```
-GET /api/v2/sites/{siteId}/setting/vpn/wireguard?currentPage=1&currentPageSize=50
+GET /api/v2/sites/{siteId}/setting/wireguard?currentPage=1&currentPageSize=50
 ```
+
+### Create / Update / Delete WireGuard Server
+```
+POST   /api/v2/sites/{siteId}/setting/wireguard
+PUT    /api/v2/sites/{siteId}/setting/wireguard/{serverId}
+DELETE /api/v2/sites/{siteId}/setting/wireguard/{serverId}
+
+Body: {
+  "name": "<name>", "mtu": 1420, "listenPort": 51820,
+  "privateKey": "<base64 key>", "localIp": "10.99.0.1", "status": true
+}
+
+Create response: {"errorCode": 0, "msg": "Success.", "result": "<new-server-id>"}
+```
+`localIp` is a plain address; CIDR notation is rejected (`-1001 invalid local ip address`).
+
+### WireGuard Peers
+```
+GET    /api/v2/sites/{siteId}/setting/wireguard/peer?currentPage=1&currentPageSize=50
+POST   /api/v2/sites/{siteId}/setting/wireguard/peer
+PUT    /api/v2/sites/{siteId}/setting/wireguard/peer/{peerId}
+DELETE /api/v2/sites/{siteId}/setting/wireguard/peer/{peerId}
+
+Body: {
+  "name": "<name>", "interfaceId": "<server-id>", "publicKey": "<base64 key>",
+  "allowAddress": ["10.99.0.2/32"], "keepAlive": 25, "status": true
+}
+```
+
+### Delete errors
+Delete calls return HTTP 200 with a non-zero `errorCode` when the object is still referenced, e.g.
+`-33243 The LAN network referenced by the SSID cannot be deleted.`
 
 ## mDNS Forwarding Rules
 

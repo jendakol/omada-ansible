@@ -57,9 +57,16 @@
   until: (_create_wg_server_result.status | default(-1) | int) != -1 and (_create_wg_server_result.status | default(-1) | int) < 500
   tags: [wireguard]
 
+# The create call returns just the new server ID as `result`
+- name: Remember ID of the created server
+  set_fact:
+    _created_wg_server_id: "{{ _create_wg_server_result.json.result.id if _create_wg_server_result.json.result is mapping else _create_wg_server_result.json.result }}"
+  when: _create_wg_server_result is defined and _create_wg_server_result.changed
+  tags: [wireguard]
+
 - name: Update existing servers list after creation
   set_fact:
-    omada_wg_servers_existing: "{{ omada_wg_servers_existing + [_create_wg_server_result.json.result | default(_create_wg_server_result.json.data)] }}"
+    omada_wg_servers_existing: "{{ omada_wg_servers_existing + [{'id': _created_wg_server_id, 'name': wg_server_item.name}] }}"
   when: _create_wg_server_result is defined and _create_wg_server_result.changed
   tags: [wireguard]
 
@@ -74,7 +81,9 @@
     status_code: [200, 204]
     return_content: true
   register: _update_wg_server_result
-  when: _existing_wg_server != '' and _existing_wg_server is not none
+  when:
+    - _existing_wg_server != '' and _existing_wg_server is not none
+    - not (_existing_wg_server | omada_matches(_wg_server_config))
   changed_when: _update_wg_server_result.status in [200, 204] and (_update_wg_server_result.json.errorCode | default(0)) == 0
   failed_when: _update_wg_server_result.status not in [200, 204] or (_update_wg_server_result.json is defined and (_update_wg_server_result.json.errorCode | default(0)) != 0)
   retries: "{{ omada_api_retries | default(3) }}"
@@ -89,16 +98,9 @@
   when: omada_api_debug | default(false)
   tags: [wireguard]
 
-- name: Get current server ID for peer management
+- name: Get server ID for peer management
   set_fact:
-    _current_server_id: "{{ (_create_wg_server_result.json.result | default({})).id | default(_existing_wg_server.id) }}"
-  when: _create_wg_server_result is defined and _create_wg_server_result.changed
-  tags: [wireguard]
-
-- name: Use existing server ID for peer management
-  set_fact:
-    _current_server_id: "{{ _existing_wg_server.id }}"
-  when: _update_wg_server_result is defined or (_existing_wg_server != '' and _existing_wg_server is not none)
+    _current_server_id: "{{ _created_wg_server_id if (_existing_wg_server == '' or _existing_wg_server is none) else _existing_wg_server.id }}"
   tags: [wireguard]
 
 - name: Configure WireGuard peers for server {{ wg_server_item.name }}

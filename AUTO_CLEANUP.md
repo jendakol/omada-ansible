@@ -24,6 +24,14 @@ When enabled, the playbook will automatically delete:
 ✅ **WireGuard VPN Peers** - Any peer not listed under its server's `peers:` configuration
 ❌ **Other resources** - Not implemented yet (MAC groups, service groups, port forwarding, mDNS, etc.)
 
+### Deletion Order
+
+`site.yml` creates/updates everything first (VLANs, DHCP, PPSK, WiFi, IP groups, firewall) and runs the
+cleanup afterwards in reverse dependency order: ACL rules, IP groups, SSIDs, PPSK profiles, VLANs. This lets you
+remove a referenced object (e.g. a VLAN) together with everything that uses it in a single run. The controller
+refuses to delete referenced objects; such errors now fail the play instead of being ignored.
+When a role is run on its own (`include_role`, without `omada_cleanup_deferred`), it cleans up at its end.
+
 ### Example Scenario - WiFi SSIDs
 
 **Your configuration:**

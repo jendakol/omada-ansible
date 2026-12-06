@@ -52,51 +52,7 @@
     msg: "Configured {{ vlans | length }} VLAN(s) successfully"
   tags: [vlans]
 
-- name: Find VLANs to clean up (not in playbook config)
-  set_fact:
-    _vlans_to_delete: >-
-      {{
-        omada_networks_existing | default([])
-        | selectattr('vlan', 'defined')
-        | rejectattr('vlan', 'equalto', 1)
-        | rejectattr('primary', 'equalto', true)
-        | rejectattr('vlan', 'in', vlans | map(attribute='id') | list)
-        | list
-      }}
-  when: omada_auto_cleanup | default(false)
-  tags: [vlans, cleanup]
-
-- name: Warning about VLANs to be deleted
-  debug:
-    msg:
-      - "WARNING: Auto-cleanup is enabled!"
-      - "The following VLANs will be DELETED because they are not in the playbook:"
-      - "{{ _vlans_to_delete | map(attribute='name') | list | join(', ') }} (VLAN IDs: {{ _vlans_to_delete | map(attribute='vlan') | list | join(', ') }})"
-  when: omada_auto_cleanup | default(false) and (_vlans_to_delete | default([]) | length > 0)
-  tags: [vlans, cleanup]
-
-- name: Delete VLANs not defined in playbook (auto-cleanup)
-  uri:
-    url: "{{ omada_api_base }}/setting/lan/networks/{{ item.id }}"
-    method: DELETE
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    status_code: [200, 204]
-    return_content: true
-  loop: "{{ _vlans_to_delete | default([]) }}"
-  loop_control:
-    label: "VLAN {{ item.vlan }} - {{ item.name }}"
-  register: _delete_vlan_results
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (_delete_vlan_results.status | default(-1) | int) != -1 and (_delete_vlan_results.status | default(-1) | int) < 500
-  when: omada_auto_cleanup | default(false) and (_vlans_to_delete | default([]) | length > 0)
-  changed_when: _delete_vlan_results.status in [200, 204]
-  failed_when: _delete_vlan_results.status not in [200, 204]
-  tags: [vlans, cleanup]
-
-- name: Summary of cleanup operations
-  debug:
-    msg: "Deleted {{ _vlans_to_delete | default([]) | length }} VLAN(s) not in playbook configuration"
-  when: omada_auto_cleanup | default(false) and (_vlans_to_delete | default([]) | length > 0)
+- name: Clean up objects not defined in config (skipped when site.yml defers cleanup)
+  include_tasks: cleanup.yml
+  when: not (omada_cleanup_deferred | default(false))
   tags: [vlans, cleanup]

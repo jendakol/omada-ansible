@@ -436,54 +436,9 @@
   until: (_reorder_eap_result.status | default(-1) | int) != -1 and (_reorder_eap_result.status | default(-1) | int) < 500
   tags: [firewall]
 
-# ==========================================
-# CLEANUP PHASE - Run LAST after all rules are in place (secure)
-# ==========================================
-
-- name: Find ACL rules to clean up (not in playbook config)
-  set_fact:
-    _acls_to_delete: >-
-      {{
-        omada_acls_existing | default([])
-        | rejectattr('name', 'in', firewall_acl_rules | map(attribute='name') | list)
-        | list
-      }}
-  when: omada_auto_cleanup | default(false)
-  tags: [firewall, cleanup]
-
-- name: Warning about ACL rules to be deleted
-  debug:
-    msg:
-      - "WARNING: Auto-cleanup is enabled!"
-      - "The following ACL rules will be DELETED because they are not in the playbook:"
-      - "{{ _acls_to_delete | map(attribute='name') | list | join(', ') }}"
-  when: omada_auto_cleanup | default(false) and (_acls_to_delete | default([]) | length > 0)
-  tags: [firewall, cleanup]
-
-- name: Delete ACL rules not defined in playbook (auto-cleanup)
-  uri:
-    url: "{{ omada_api_base }}/setting/firewall/acls/{{ item.id }}"
-    method: DELETE
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    status_code: [200, 204]
-    return_content: true
-  loop: "{{ _acls_to_delete | default([]) }}"
-  loop_control:
-    label: "{{ item.name }}"
-  register: _delete_acl_results
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (_delete_acl_results.status | default(-1) | int) != -1 and (_delete_acl_results.status | default(-1) | int) < 500
-  when: omada_auto_cleanup | default(false) and (_acls_to_delete | default([]) | length > 0)
-  changed_when: _delete_acl_results.status in [200, 204]
-  failed_when: _delete_acl_results.status not in [200, 204]
-  tags: [firewall, cleanup]
-
-- name: Debug cleanup results
-  debug:
-    msg: "Deleted {{ _acls_to_delete | default([]) | length }} ACL rule(s)"
-  when: omada_auto_cleanup | default(false)
+- name: Clean up objects not defined in config (skipped when site.yml defers cleanup)
+  include_tasks: cleanup.yml
+  when: not (omada_cleanup_deferred | default(false))
   tags: [firewall, cleanup]
 
 - name: Summary of firewall ACL configuration
@@ -492,6 +447,5 @@
       - "Firewall ACL Configuration Complete"
       - "  Configured: {{ firewall_acl_rules | length }} rule(s)"
       - "  Reordered: Gateway={{ _reorder_gateway | length }}, Switch={{ _reorder_switch | length }}, EAP={{ _reorder_eap | length }}"
-      - "  Deleted: {{ _acls_to_delete | default([]) | length }} rule(s)"
   when: _firewall_supported
   tags: [firewall]

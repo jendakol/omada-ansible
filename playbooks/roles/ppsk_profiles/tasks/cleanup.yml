@@ -1,0 +1,54 @@
+---
+# Auto-cleanup for ppsk_profiles: deletes objects missing from the config.
+# Runs at the end of main.yml, or (omada_cleanup_deferred) after all roles in reverse dependency order.
+# Relies on facts set by main.yml in the same play.
+
+# ==========================================
+# CLEANUP PHASE - Run LAST after all profiles are in place (secure)
+# ==========================================
+
+- name: Find PPSK profiles to clean up (not in playbook config)
+  set_fact:
+    _ppsk_to_delete: >-
+      {{
+        omada_ppsk_existing
+        | rejectattr('profileName', 'in', ppsk_profiles | default([]) | map(attribute='name') | list)
+        | list
+      }}
+  when: _ppsk_supported and omada_auto_cleanup | default(false)
+  tags: [ppsk, cleanup]
+
+- name: Warning about PPSK profiles to be deleted
+  debug:
+    msg:
+      - "WARNING: Auto-cleanup is enabled!"
+      - "The following PPSK profiles will be DELETED:"
+      - "{{ _ppsk_to_delete | map(attribute='profileName') | list | join(', ') }}"
+  when: _ppsk_supported and omada_auto_cleanup | default(false) and (_ppsk_to_delete | default([]) | length > 0)
+  tags: [ppsk, cleanup]
+
+- name: Delete PPSK profiles not defined in playbook (auto-cleanup)
+  uri:
+    url: "{{ omada_api_base }}/setting/profiles/ppsk/{{ item.id }}"
+    method: DELETE
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200, 204]
+    return_content: true
+  loop: "{{ _ppsk_to_delete | default([]) }}"
+  loop_control:
+    label: "{{ item.profileName }}"
+  register: _delete_ppsk_results
+  retries: "{{ omada_api_retries | default(3) }}"
+  delay: "{{ omada_api_retry_delay | default(5) }}"
+  until: (_delete_ppsk_results.status | default(-1) | int) != -1 and (_delete_ppsk_results.status | default(-1) | int) < 500
+  when: _ppsk_supported and omada_auto_cleanup | default(false) and (_ppsk_to_delete | default([]) | length > 0)
+  changed_when: _delete_ppsk_results.status in [200, 204]
+  failed_when: _delete_ppsk_results.status not in [200, 204] or (_delete_ppsk_results.json is defined and (_delete_ppsk_results.json.errorCode | default(0)) != 0)
+  tags: [ppsk, cleanup]
+
+- name: Debug cleanup results
+  debug:
+    msg: "Deleted {{ _ppsk_to_delete | default([]) | length }} PPSK profile(s)"
+  when: _ppsk_supported and omada_auto_cleanup | default(false)
+  tags: [ppsk, cleanup]

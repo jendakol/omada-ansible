@@ -9,6 +9,8 @@
     omada_api_check_mode: "{{ ansible_check_mode | default(false) }}"
     omada_api_enforce: false
     omada_api_debug: true
+    # Auto-cleanup runs after all roles, in reverse dependency order (see post_tasks)
+    omada_cleanup_deferred: true
   roles:
     - role: omada_controller
       tags: always  # Always run authentication, needed by all other roles
@@ -30,3 +32,27 @@
       tags: [wireguard]
     - role: port_forward
       tags: [port_forward]
+
+  # Deletion order is the reverse of creation: referrers (ACLs, SSIDs) before the objects
+  # they reference (IP groups, PPSK profiles, VLANs). Only effective with omada_auto_cleanup.
+  post_tasks:
+    - name: Cleanup firewall ACL rules
+      include_role: {name: firewall_policies, tasks_from: cleanup.yml}
+      when: omada_auto_cleanup | default(false)
+      tags: [firewall, cleanup]
+    - name: Cleanup IP groups
+      include_role: {name: ip_groups, tasks_from: cleanup.yml}
+      when: omada_auto_cleanup | default(false)
+      tags: [ip_groups, cleanup]
+    - name: Cleanup SSIDs
+      include_role: {name: wifi, tasks_from: cleanup.yml}
+      when: omada_auto_cleanup | default(false)
+      tags: [wifi, cleanup]
+    - name: Cleanup PPSK profiles
+      include_role: {name: ppsk_profiles, tasks_from: cleanup.yml}
+      when: omada_auto_cleanup | default(false)
+      tags: [ppsk, cleanup]
+    - name: Cleanup VLANs
+      include_role: {name: vlans, tasks_from: cleanup.yml}
+      when: omada_auto_cleanup | default(false)
+      tags: [vlans, cleanup]
