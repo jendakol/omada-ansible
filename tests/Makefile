@@ -1,6 +1,6 @@
 # Makefile for Omada Ansible Test Suite
 
-.PHONY: help setup check idempotence test test-all teardown clean
+.PHONY: help setup check idempotence test test-all teardown clean test-dhcp test-wireguard test-cleanup
 
 help:
 	@echo "Omada Ansible Test Suite"
@@ -18,6 +18,9 @@ help:
 	@echo "  make test-06   - Run Firewall test"
 	@echo "  make test-07   - Run mDNS test"
 	@echo "  make test-08   - Run Port Forward test"
+	@echo "  make test-dhcp - Run DHCP reservations test"
+	@echo "  make test-wireguard - Run WireGuard test"
+	@echo "  make test-cleanup - Run auto-cleanup test"
 	@echo "  make test-99   - Run full integration test"
 	@echo "  make teardown  - Stop test environment"
 	@echo "  make clean     - Stop and remove all data"
@@ -60,6 +63,15 @@ test-07:
 
 test-08:
 	./run-test.sh 08
+
+test-dhcp:
+	./run-test.sh infra_dhcp_reservations
+
+test-wireguard:
+	./run-test.sh services_wireguard
+
+test-cleanup:
+	./run-test.sh cleanup
 
 test-99:
 	./run-test.sh 99

@@ -66,7 +66,7 @@ done
 
 # Test suite
 # Note: DHCP test removed - reservations now auto-generated from infra_devices.yml
-TESTS=(infra_networks wireless_ssids security_ip_groups security_firewall services_multicast nat_port_forward)
+TESTS=(infra_networks infra_dhcp_reservations wireless_ssids security_ip_groups security_firewall services_multicast services_wireguard nat_port_forward cleanup)
 
 # Setup logging
 if [ -n "$LOG_FILE" ]; then

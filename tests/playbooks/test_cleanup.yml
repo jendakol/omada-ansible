@@ -1,0 +1,276 @@
+---
+# Test: Auto-cleanup across resource types
+# Creates a full set of objects, then removes some from the config (including referenced objects
+# together with their referrers) and re-runs all roles in site.yml order with omada_auto_cleanup.
+# Verifies removed objects are gone, survivors are untouched and a further run changes nothing.
+#
+# Reference chains removed in ONE run (cleanup order matters):
+#   VLAN 30 <- SSID, PPSK entry, DHCP reservation, ACL rule
+#   PPSK profile <- SSID
+#   IP group / IP-Port group <- ACL rule
+
+- name: Test auto-cleanup of all resource types
+  hosts: omada-controller
+  connection: local
+  gather_facts: false
+  vars:
+    omada_api_debug: false
+    omada_auto_cleanup: true
+    t_roles: [vlans, dhcp_reservations, ppsk_profiles, wifi, ip_groups, firewall_policies, port_forward]
+    t_cleanup_roles: [firewall_policies, ip_groups, wifi, ppsk_profiles, vlans]
+
+    # ---- objects that survive the cleanup ----
+    t_keep_vlans:
+      - {id: 10, name: "Test-Trusted", subnet: "192.168.10.0/24", dhcp_enabled: true}
+      - {id: 20, name: "Test-IoT", subnet: "192.168.20.0/24", dhcp_enabled: true}
+    t_keep_devices:
+      - {name: test-device-1, mac: "AA-BB-CC-DD-EE-01", network: "Test-Trusted", type: wifi, ip: "192.168.10.100", hostname: "test-host-1"}
+      - {name: test-device-2, mac: "AA-BB-CC-DD-EE-02", network: "Test-Trusted", type: wifi, ip: "192.168.10.101", hostname: "test-host-2"}
+    t_keep_ppsk:
+      - name: "Test-PPSK-Keep"
+        entries:
+          - {name: "Keep-Trusted", psk: "keeppass-trusted", vlan: "Test-Trusted"}
+          - {name: "Keep-IoT", psk: "keeppass-iot", vlan: "Test-IoT"}
+    t_keep_ssids:
+      - {name: "Test-Cleanup-SSID", security: "wpa2_personal", password: "TestPassphrase123!", enabled: true, vlan: 10}
+      - {name: "Test-Cleanup-PPSK-SSID", ppsk_profile: "Test-PPSK-Keep", enabled: true, guest_network: true}
+    t_keep_ip_groups:
+      - {name: "Test-Group-Keep-A", description: "kept", devices: [test-device-1, test-device-2]}
+      - {name: "Test-Group-Keep-B", description: "kept", addresses: ["192.168.20.10/32"]}
+    t_keep_ip_port_groups:
+      - {name: "Test-IPPort-Keep", description: "kept", devices: [test-device-1], ports: [53, 80]}
+    t_keep_acls:
+      - name: "Test-Keep-VLAN-Rule"
+        acl_type: gateway
+        action: allow
+        enabled: true
+        protocols: [tcp]
+        source_type: network
+        source_vlans: [10]
+        destination_type: network
+        destination_vlans: [20]
+        direction: {lan_to_lan: true, lan_to_wan: false}
+        bidirectional: false
+        enable_logging: false
+      - name: "Test-Keep-Group-Rule"
+        acl_type: switch
+        action: allow
+        enabled: true
+        protocols: [tcp]
+        source_type: ip_group
+        source_ip_groups: ["Test-Group-Keep-A"]
+        destination_type: ip_group
+        destination_ip_groups: ["Test-Group-Keep-B"]
+        enable_logging: false
+    t_keep_port_forwards:
+      - {name: "Test-PF-Keep", external_port: "8080", forward_device: "test-device-1", forward_port: "80", protocol: tcp, enabled: true}
+
+    # ---- objects removed in the cleanup phase ----
+    t_del_vlans:
+      - {id: 30, name: "Test-Extra", subnet: "192.168.30.0/24", dhcp_enabled: true}
+    t_del_devices:
+      - {name: test-extra-device, mac: "AA-BB-CC-DD-EE-30", network: "Test-Extra", type: wifi, ip: "192.168.30.10", hostname: "test-extra-1"}
+      - {name: test-wired-device, mac: "AA-BB-CC-DD-EE-03", network: "Test-Trusted", type: wired, ip: "192.168.10.50", hostname: "test-wired-1"}
+    t_del_ppsk:
+      - name: "Test-PPSK-Delete"
+        entries:
+          - {name: "Delete-Extra", psk: "deletepass-extra", vlan: "Test-Extra"}
+          - {name: "Delete-Trusted", psk: "deletepass-trusted", vlan: "Test-Trusted"}
+    t_del_ssids:
+      - {name: "Test-Cleanup-Extra-SSID", security: "wpa2_personal", password: "TestPassphrase123!", enabled: true, vlan: 30}
+      - {name: "Test-Cleanup-PPSK-Delete-SSID", ppsk_profile: "Test-PPSK-Delete", enabled: true, guest_network: true}
+    t_del_ip_groups:
+      - {name: "Test-Group-Delete", description: "removed", addresses: ["192.168.20.30/32"]}
+    t_del_ip_port_groups:
+      - {name: "Test-IPPort-Delete", description: "removed", addresses: ["192.168.10.100/32"], ports: [443]}
+    t_del_acls:
+      - name: "Test-Delete-Extra-VLAN-Rule"
+        acl_type: gateway
+        action: allow
+        enabled: true
+        protocols: [tcp]
+        source_type: network
+        source_vlans: [10]
+        destination_type: network
+        destination_vlans: [30]
+        direction: {lan_to_lan: true, lan_to_wan: false}
+        bidirectional: false
+        enable_logging: false
+      - name: "Test-Delete-Group-Rule"
+        acl_type: switch
+        action: allow
+        enabled: true
+        protocols: [tcp]
+        source_type: ip_group
+        source_ip_groups: ["Test-Group-Keep-A"]
+        destination_type: ip_group
+        destination_ip_groups: ["Test-Group-Delete"]
+        enable_logging: false
+      - name: "Test-Delete-IPPort-Rule"
+        acl_type: gateway
+        action: allow
+        enabled: true
+        protocols: [tcp]
+        source_type: network
+        source_vlans: [10]
+        destination_type: ip_group
+        destination_ip_groups: ["Test-IPPort-Delete"]
+        direction: {lan_to_lan: false, lan_to_wan: true}
+        bidirectional: false
+        enable_logging: false
+    t_del_port_forwards:
+      - {name: "Test-PF-Delete", external_port: "8081", forward_device: "test-device-2", forward_port: "81", protocol: tcp, enabled: true}
+
+  tasks:
+    - name: Include omada_controller role
+      include_role:
+        name: omada_controller
+
+    # ==========================================
+    # PHASE 1: CREATE - full configuration
+    # ==========================================
+    - name: "PHASE 1: CREATE - Apply full configuration"
+      block:
+        - name: Set full configuration
+          set_fact:
+            vlans: "{{ t_keep_vlans + t_del_vlans }}"
+            devices: "{{ t_keep_devices + t_del_devices }}"
+            dhcp_reservations: {}
+            ppsk_profiles: "{{ t_keep_ppsk + t_del_ppsk }}"
+            wifi_ssids: "{{ t_keep_ssids + t_del_ssids }}"
+            ip_groups: "{{ t_keep_ip_groups + t_del_ip_groups }}"
+            ip_port_groups: "{{ t_keep_ip_port_groups + t_del_ip_port_groups }}"
+            firewall_acl_rules: "{{ t_keep_acls + t_del_acls }}"
+            port_forward_rules: "{{ t_keep_port_forwards + t_del_port_forwards }}"
+
+        - name: Run all roles in site.yml order, then deferred cleanup
+          include_tasks: ../tasks/run_roles_site_order.yml
+
+        - name: Read controller state
+          include_tasks: ../tasks/snapshot_state.yml
+
+        - name: Check all objects were created
+          assert:
+            that:
+              - "['10', '20', '30'] | difference(snap.vlans) | length == 0"
+              - "['AA-BB-CC-DD-EE-01', 'AA-BB-CC-DD-EE-02', 'AA-BB-CC-DD-EE-03', 'AA-BB-CC-DD-EE-30'] | difference(snap.dhcp_macs) | length == 0"
+              - "['Test-PPSK-Keep', 'Test-PPSK-Delete'] | difference(snap.ppsk) | length == 0"
+              - (t_keep_ssids + t_del_ssids) | map(attribute='name') | difference(snap.ssids) | length == 0
+              - "['Test-Group-Keep-A', 'Test-Group-Keep-B', 'Test-Group-Delete'] | difference(snap.ip_groups) | length == 0"
+              - "['Test-IPPort-Keep', 'Test-IPPort-Delete'] | difference(snap.ip_port_groups) | length == 0"
+              - (t_keep_acls + t_del_acls) | map(attribute='name') | difference(snap.acls) | length == 0
+              - "['Test-PF-Keep', 'Test-PF-Delete'] | difference(snap.port_forwards) | length == 0"
+            fail_msg: "Initial configuration not fully created: {{ snap }}"
+            success_msg: "✓ Full configuration created"
+
+    # ==========================================
+    # PHASE 2: CLEANUP - remove referenced objects together with their referrers
+    # ==========================================
+    - name: "PHASE 2: CLEANUP - Remove objects from config and re-run with auto-cleanup"
+      block:
+        - name: Set reduced configuration
+          set_fact:
+            vlans: "{{ t_keep_vlans }}"
+            devices: "{{ t_keep_devices }}"
+            ppsk_profiles: "{{ t_keep_ppsk }}"
+            wifi_ssids: "{{ t_keep_ssids }}"
+            ip_groups: "{{ t_keep_ip_groups }}"
+            ip_port_groups: "{{ t_keep_ip_port_groups }}"
+            firewall_acl_rules: "{{ t_keep_acls }}"
+            port_forward_rules: "{{ t_keep_port_forwards }}"
+
+        - name: Run all roles in site.yml order, then deferred cleanup
+          include_tasks: ../tasks/run_roles_site_order.yml
+
+        - name: Read controller state
+          include_tasks: ../tasks/snapshot_state.yml
+
+        - name: Check VLAN cleanup (VLAN 30 referenced by SSID, PPSK entry, DHCP reservation and ACL)
+          assert:
+            that:
+              - "'30' not in snap.vlans"
+              - "'10' in snap.vlans and '20' in snap.vlans"
+            fail_msg: "VLAN cleanup wrong: {{ snap.vlans }}"
+            success_msg: "✓ VLAN 30 deleted, VLANs 10 and 20 kept"
+
+        - name: Check DHCP reservation cleanup
+          assert:
+            that:
+              - "'AA-BB-CC-DD-EE-30' not in snap.dhcp_macs"
+              - "'AA-BB-CC-DD-EE-03' not in snap.dhcp_macs"
+              - "'AA-BB-CC-DD-EE-01' in snap.dhcp_macs and 'AA-BB-CC-DD-EE-02' in snap.dhcp_macs"
+            fail_msg: "DHCP cleanup wrong: {{ snap.dhcp_macs }}"
+            success_msg: "✓ Stale DHCP reservations deleted, others kept"
+
+        - name: Check PPSK profile cleanup (profile referenced by SSID)
+          assert:
+            that:
+              - "'Test-PPSK-Delete' not in snap.ppsk"
+              - "'Test-PPSK-Keep' in snap.ppsk"
+            fail_msg: "PPSK cleanup wrong: {{ snap.ppsk }}"
+            success_msg: "✓ PPSK profile deleted, kept profile survived"
+
+        - name: Check SSID cleanup
+          assert:
+            that:
+              - "'Test-Cleanup-Extra-SSID' not in snap.ssids"
+              - "'Test-Cleanup-PPSK-Delete-SSID' not in snap.ssids"
+              - "'Test-Cleanup-SSID' in snap.ssids and 'Test-Cleanup-PPSK-SSID' in snap.ssids"
+            fail_msg: "SSID cleanup wrong: {{ snap.ssids }}"
+            success_msg: "✓ SSIDs deleted, kept SSIDs survived"
+
+        - name: Check IP group and IP-Port group cleanup (groups referenced by ACL rules)
+          assert:
+            that:
+              - "'Test-Group-Delete' not in snap.ip_groups"
+              - "'Test-IPPort-Delete' not in snap.ip_port_groups"
+              - "'Test-Group-Keep-A' in snap.ip_groups and 'Test-Group-Keep-B' in snap.ip_groups"
+              - "'Test-IPPort-Keep' in snap.ip_port_groups"
+            fail_msg: "IP group cleanup wrong: {{ snap.ip_groups }} / {{ snap.ip_port_groups }}"
+            success_msg: "✓ IP groups deleted, kept groups survived"
+
+        - name: Check ACL rule cleanup
+          assert:
+            that:
+              - t_del_acls | map(attribute='name') | select('in', snap.acls) | list | length == 0
+              - t_keep_acls | map(attribute='name') | difference(snap.acls) | length == 0
+            fail_msg: "ACL cleanup wrong: {{ snap.acls }}"
+            success_msg: "✓ ACL rules deleted, kept rules survived"
+
+        - name: Check port forward cleanup
+          assert:
+            that:
+              - "'Test-PF-Delete' not in snap.port_forwards"
+              - "'Test-PF-Keep' in snap.port_forwards"
+            fail_msg: "Port forward cleanup wrong: {{ snap.port_forwards }}"
+            success_msg: "✓ Port forward deleted, kept rule survived"
+
+    # ==========================================
+    # PHASE 3: IDEMPOTENCY - nothing more to delete, survivors stay
+    # ==========================================
+    - name: "PHASE 3: IDEMPOTENCY - Run again without changes"
+      block:
+        - name: Remember state before re-run
+          set_fact:
+            snap_before: "{{ snap }}"
+
+        - name: Run all roles in site.yml order, then deferred cleanup
+          include_tasks: ../tasks/run_roles_site_order.yml
+
+        - name: Read controller state
+          include_tasks: ../tasks/snapshot_state.yml
+
+        - name: Check state unchanged
+          assert:
+            that:
+              - snap == snap_before
+            fail_msg: "State changed on re-run: before={{ snap_before }} after={{ snap }}"
+            success_msg: "✓ Idempotency check passed - state unchanged"
+
+    - name: Display cleanup test results
+      debug:
+        msg:
+          - "SUCCESS: auto-cleanup test passed"
+          - "  ✓ VLAN / DHCP / PPSK / SSID / IP group / IP-Port group / ACL / port forward cleanup"
+          - "  ✓ Referenced objects removed together with their referrers in one run"
+          - "  ✓ Surviving objects untouched, re-run is a no-op"

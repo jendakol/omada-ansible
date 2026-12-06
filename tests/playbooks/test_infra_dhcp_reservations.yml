@@ -1,0 +1,193 @@
+---
+# Test: DHCP reservations (manual `dhcp_reservations` mapping, not auto-generated from device IPs)
+# Verifies CREATE, UPDATE, CLEANUP and IDEMPOTENCY.
+# MACs are obviously fake (AA-BB-CC-DD-EE-xx).
+
+- name: Test DHCP Reservations
+  hosts: omada-controller
+  connection: local
+  gather_facts: false
+  vars:
+    omada_api_debug: true
+    omada_auto_cleanup: true
+    t_dhcp_vlans:
+      - {id: 10, name: "Test-Trusted", subnet: "192.168.10.0/24", dhcp_enabled: true}
+      - {id: 20, name: "Test-IoT", subnet: "192.168.20.0/24", dhcp_enabled: true}
+    t_dhcp_devices:
+      - {name: dhcp-dev-1, mac: "AA-BB-CC-DD-EE-51", hostname: "dhcp-host-1", description: "DHCP test device 1"}
+      - {name: dhcp-dev-2, mac: "aa:bb:cc:dd:ee:52", hostname: "dhcp-host-2", description: "DHCP test device 2"}
+      - {name: dhcp-dev-3, mac: "AA-BB-CC-DD-EE-53", hostname: "dhcp-host-3", description: "DHCP test device 3"}
+
+  tasks:
+    - name: Include omada_controller role
+      include_role:
+        name: omada_controller
+
+    # ==========================================
+    # PHASE 1: CREATE - reservations on two networks
+    # ==========================================
+    - name: "PHASE 1: CREATE - Create networks and reservations"
+      block:
+        - name: Set initial configuration
+          set_fact:
+            vlans: "{{ t_dhcp_vlans }}"
+            devices: "{{ t_dhcp_devices }}"
+            dhcp_reservations:
+              "Test-Trusted":
+                - {device: dhcp-dev-1, ip: "192.168.10.151"}
+                - {device: dhcp-dev-2, ip: "192.168.10.152"}
+              "Test-IoT":
+                - {device: dhcp-dev-3, ip: "192.168.20.153"}
+
+        - name: Include vlans role
+          include_role:
+            name: vlans
+
+        - name: Include dhcp_reservations role (initial config)
+          include_role:
+            name: dhcp_reservations
+
+        - name: Read networks
+          uri:
+            url: "{{ omada_api_base }}/setting/lan/networks?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_networks
+
+        - name: Read DHCP reservations
+          uri:
+            url: "{{ omada_api_base }}/setting/service/dhcp?currentPage=1&currentPageSize=100"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_create
+
+        - name: Check reservations created (MAC normalized to upper-case with dashes)
+          assert:
+            that:
+              - verify_create.json.result.data | map(attribute='mac') | sort == ['AA-BB-CC-DD-EE-51', 'AA-BB-CC-DD-EE-52', 'AA-BB-CC-DD-EE-53']
+              - (verify_create.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-51') | first).ip == '192.168.10.151'
+              - (verify_create.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-51') | first).clientName == 'dhcp-host-1'
+              - (verify_create.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-52') | first).ip == '192.168.10.152'
+              - (verify_create.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-53') | first).ip == '192.168.20.153'
+              - (verify_create.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-51') | first).netId == (verify_networks.json.result.data | selectattr('name', 'equalto', 'Test-Trusted') | first).id
+              - (verify_create.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-53') | first).netId == (verify_networks.json.result.data | selectattr('name', 'equalto', 'Test-IoT') | first).id
+            fail_msg: "DHCP reservations not created correctly"
+            success_msg: "✓ DHCP reservations created on both networks"
+
+    # ==========================================
+    # PHASE 2: UPDATE - change IP, hostname and disable one reservation
+    # ==========================================
+    - name: "PHASE 2: UPDATE - Change IP, client name and enabled state"
+      block:
+        - name: Set updated configuration
+          set_fact:
+            devices:
+              - {name: dhcp-dev-1, mac: "AA-BB-CC-DD-EE-51", hostname: "dhcp-host-1", description: "DHCP test device 1"}
+              - {name: dhcp-dev-2, mac: "aa:bb:cc:dd:ee:52", hostname: "dhcp-host-2-renamed", description: "DHCP test device 2"}
+              - {name: dhcp-dev-3, mac: "AA-BB-CC-DD-EE-53", hostname: "dhcp-host-3", description: "DHCP test device 3"}
+            dhcp_reservations:
+              "Test-Trusted":
+                - {device: dhcp-dev-1, ip: "192.168.10.161"}
+                - {device: dhcp-dev-2, ip: "192.168.10.152"}
+              "Test-IoT":
+                - {device: dhcp-dev-3, ip: "192.168.20.153", enabled: false}
+
+        - name: Include dhcp_reservations role (updated config)
+          include_role:
+            name: dhcp_reservations
+
+        - name: Read DHCP reservations
+          uri:
+            url: "{{ omada_api_base }}/setting/service/dhcp?currentPage=1&currentPageSize=100"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_update
+
+        - name: Check reservations updated
+          assert:
+            that:
+              - verify_update.json.result.data | length == 3
+              - (verify_update.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-51') | first).ip == '192.168.10.161'
+              - (verify_update.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-52') | first).clientName == 'dhcp-host-2-renamed'
+              - (verify_update.json.result.data | selectattr('mac', 'equalto', 'AA-BB-CC-DD-EE-53') | first).status | string | lower == 'false'
+            fail_msg: "DHCP reservations not updated correctly"
+            success_msg: "✓ IP, client name and enabled state updated"
+
+    # ==========================================
+    # PHASE 3: CLEANUP - remove one reservation from config
+    # ==========================================
+    - name: "PHASE 3: CLEANUP - Remove reservation from config"
+      block:
+        - name: Set configuration without dhcp-dev-3
+          set_fact:
+            dhcp_reservations:
+              "Test-Trusted":
+                - {device: dhcp-dev-1, ip: "192.168.10.161"}
+                - {device: dhcp-dev-2, ip: "192.168.10.152"}
+
+        - name: Include dhcp_reservations role (should delete dhcp-dev-3)
+          include_role:
+            name: dhcp_reservations
+
+        - name: Read DHCP reservations
+          uri:
+            url: "{{ omada_api_base }}/setting/service/dhcp?currentPage=1&currentPageSize=100"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_cleanup
+
+        - name: Check cleanup
+          assert:
+            that:
+              - verify_cleanup.json.result.data | map(attribute='mac') | sort == ['AA-BB-CC-DD-EE-51', 'AA-BB-CC-DD-EE-52']
+            fail_msg: "DHCP cleanup wrong: {{ verify_cleanup.json.result.data | map(attribute='mac') | list }}"
+            success_msg: "✓ Cleanup removed the reservation that left the config, kept the others"
+
+    # ==========================================
+    # PHASE 4: IDEMPOTENCY - No Changes
+    # ==========================================
+    - name: "PHASE 4: IDEMPOTENCY - Run again without changes"
+      block:
+        - name: Include dhcp_reservations role again
+          include_role:
+            name: dhcp_reservations
+
+        - name: Read DHCP reservations
+          uri:
+            url: "{{ omada_api_base }}/setting/service/dhcp?currentPage=1&currentPageSize=100"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: state_after_idempotency
+
+        - name: Verify no writes and unchanged state (idempotency)
+          assert:
+            that:
+              - _create_reservation_result is skipped
+              - _update_reservation_result is skipped
+              - state_after_idempotency.json.result.data == verify_cleanup.json.result.data
+            fail_msg: "DHCP reservations changed on re-run (not idempotent)"
+            success_msg: "✓ Idempotency check passed - no changes made"
+
+    - name: Display DHCP test results
+      debug:
+        msg:
+          - "SUCCESS: DHCP reservation test passed"
+          - "  ✓ CREATE: reservations on two networks, MAC normalized"
+          - "  ✓ UPDATE: IP, client name, enabled state"
+          - "  ✓ CLEANUP: removed reservation deleted"
+          - "  ✓ IDEMPOTENCY: No changes on re-run"

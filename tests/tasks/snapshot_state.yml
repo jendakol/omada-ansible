@@ -1,0 +1,49 @@
+---
+# Reads controller state into the `snap` fact (name lists per resource type).
+# Included by test_cleanup.yml; kept outside tests/playbooks so it is not run as a playbook.
+
+- name: Snapshot - fetch networks, DHCP reservations, PPSK profiles, WLANs, groups, ACLs, port forwards
+  uri:
+    url: "{{ omada_api_base }}/{{ item }}"
+    method: GET
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  register: _snap_basic
+  loop:
+    - setting/lan/networks?currentPage=1&currentPageSize=50
+    - setting/service/dhcp?currentPage=1&currentPageSize=100
+    - setting/profiles/ppsk?type=0
+    - setting/wlans?currentPage=1&currentPageSize=50
+    - setting/profiles/groups?type=0&currentPage=1&currentPageSize=50
+    - setting/profiles/groups?type=1&currentPage=1&currentPageSize=50
+    - setting/firewall/acls?currentPage=1&currentPageSize=100&type=0
+    - setting/firewall/acls?currentPage=1&currentPageSize=100&type=1
+    - setting/transmission/portForwardings?currentPage=1&currentPageSize=50
+  loop_control:
+    label: "{{ item | regex_replace('[?].*', '') }}"
+
+- name: Snapshot - fetch SSIDs of the first WLAN profile
+  uri:
+    url: "{{ omada_api_base }}/setting/wlans/{{ _snap_basic.results[3].json.result.data[0].id }}/ssids?currentPage=1&currentPageSize=50"
+    method: GET
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  register: _snap_ssids
+
+- name: Snapshot - build name lists
+  set_fact:
+    snap:
+      vlans: "{{ _snap_basic.results[0].json.result.data | map(attribute='vlan') | map('string') | list }}"
+      dhcp_macs: "{{ _snap_basic.results[1].json.result.data | map(attribute='mac') | list }}"
+      ppsk: "{{ _snap_basic.results[2].json.result | map(attribute='profileName') | list }}"
+      ssids: "{{ _snap_ssids.json.result.data | map(attribute='name') | list }}"
+      ip_groups: "{{ _snap_basic.results[4].json.result.data | map(attribute='name') | list }}"
+      ip_port_groups: "{{ _snap_basic.results[5].json.result.data | map(attribute='name') | list }}"
+      acls: >-
+        {{ (_snap_basic.results[6].json.result.data + _snap_basic.results[7].json.result.data)
+           | map(attribute='name') | list }}
+      port_forwards: "{{ _snap_basic.results[8].json.result.data | map(attribute='name') | list }}"

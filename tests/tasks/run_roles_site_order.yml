@@ -1,0 +1,20 @@
+---
+# Mirrors playbooks/site.yml: all roles in creation order with cleanup deferred,
+# then the cleanup tasks in reverse dependency order (referrers before referenced objects).
+
+- name: Run roles in site.yml order (cleanup deferred)
+  include_role:
+    name: "{{ role_name }}"
+  loop: "{{ t_roles }}"
+  loop_control:
+    loop_var: role_name
+  vars:
+    omada_cleanup_deferred: true
+
+- name: Run deferred cleanup in reverse dependency order
+  include_role:
+    name: "{{ role_name }}"
+    tasks_from: cleanup.yml
+  loop: "{{ t_cleanup_roles }}"
+  loop_control:
+    loop_var: role_name

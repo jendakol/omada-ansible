@@ -1,0 +1,263 @@
+---
+# Test: WireGuard VPN servers and peers
+# Verifies CREATE, UPDATE, CLEANUP and IDEMPOTENCY.
+# The WireGuard API works on the test site without a gateway device.
+# All keys are obviously fake placeholders (base64 of readable text), not real key material.
+
+- name: Test WireGuard Configuration
+  hosts: omada-controller
+  connection: local
+  gather_facts: false
+  vars:
+    omada_api_debug: true
+    omada_auto_cleanup: true
+    t_key_server: "ZmFrZS10ZXN0LXByaXZhdGUta2V5LTAxMjM0NTY3ODk="
+    t_key_peer_1: "ZmFrZS10ZXN0LXB1YmxpYy1rZXktLTAxMjM0NTY3ODk="
+    t_key_peer_2: "ZmFrZS10ZXN0LXB1YmxpYy1rZXkyLTAxMjM0NTY3OHg="
+    t_wg_servers_initial:
+      - name: "Test-WG-Server"
+        listen_port: 51820
+        mtu: 1420
+        private_key: "{{ t_key_server }}"
+        local_ip: "10.99.0.1"
+        enabled: true
+        peers:
+          - name: "Test-WG-Peer-1"
+            public_key: "{{ t_key_peer_1 }}"
+            allowed_ips: ["10.99.0.2/32"]
+            keepalive: 25
+
+  tasks:
+    - name: Include omada_controller role
+      include_role:
+        name: omada_controller
+
+    # ==========================================
+    # PHASE 1: CREATE - server with one peer
+    # ==========================================
+    - name: "PHASE 1: CREATE - Create WireGuard server and peer"
+      block:
+        - name: Set initial WireGuard configuration
+          set_fact:
+            wireguard_servers: "{{ t_wg_servers_initial }}"
+
+        - name: Include wireguard role (initial config)
+          include_role:
+            name: wireguard
+
+        - name: Read WireGuard servers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_create_servers
+
+        - name: Read WireGuard peers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard/peer?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_create_peers
+
+        - name: Check server and peer created
+          assert:
+            that:
+              - verify_create_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | list | length == 1
+              - (verify_create_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).listenPort == 51820
+              - (verify_create_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).mtu == 1420
+              - (verify_create_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).localIp == '10.99.0.1'
+              - verify_create_peers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Peer-1') | list | length == 1
+              - (verify_create_peers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Peer-1') | first).interfaceId == (verify_create_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).id
+            fail_msg: "WireGuard server/peer not created correctly"
+            success_msg: "✓ WireGuard server and peer created successfully"
+
+    # ==========================================
+    # PHASE 2: UPDATE - change server and peer, add second peer
+    # ==========================================
+    - name: "PHASE 2: UPDATE - Modify server, modify peer, add second peer"
+      block:
+        - name: Set updated WireGuard configuration
+          set_fact:
+            wireguard_servers:
+              - name: "Test-WG-Server"
+                listen_port: 51821
+                mtu: 1400
+                private_key: "{{ t_key_server }}"
+                local_ip: "10.99.0.1"
+                enabled: true
+                peers:
+                  - name: "Test-WG-Peer-1"
+                    public_key: "{{ t_key_peer_1 }}"
+                    allowed_ips: ["10.99.0.2/32"]
+                    keepalive: 30
+                  - name: "Test-WG-Peer-2"
+                    public_key: "{{ t_key_peer_2 }}"
+                    allowed_ips: ["10.99.0.3/32"]
+                    keepalive: 25
+
+        - name: Include wireguard role (updated config)
+          include_role:
+            name: wireguard
+
+        - name: Read WireGuard servers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_update_servers
+
+        - name: Read WireGuard peers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard/peer?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_update_peers
+
+        - name: Check server and peers updated
+          assert:
+            that:
+              - verify_update_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | list | length == 1
+              - (verify_update_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).listenPort == 51821
+              - (verify_update_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).mtu == 1400
+              - (verify_update_peers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Peer-1') | first).keepAlive == 30
+              - verify_update_peers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Peer-2') | list | length == 1
+              - (verify_create_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).id == (verify_update_servers.json.result.data | selectattr('name', 'equalto', 'Test-WG-Server') | first).id
+            fail_msg: "WireGuard server/peers not updated correctly"
+            success_msg: "✓ WireGuard server updated in place, peer updated, second peer added"
+
+    # ==========================================
+    # PHASE 3: CLEANUP - add a second server, then drop it and a peer
+    # ==========================================
+    - name: "PHASE 3: CLEANUP - Remove peer and server from config"
+      block:
+        - name: Set configuration with an extra server
+          set_fact:
+            t_wg_server_main: "{{ wireguard_servers[0] }}"
+
+        - name: Add extra server with a peer
+          set_fact:
+            wireguard_servers:
+              - "{{ t_wg_server_main }}"
+              - name: "Test-WG-Delete"
+                listen_port: 51822
+                mtu: 1420
+                private_key: "{{ t_key_server }}"
+                local_ip: "10.98.0.1"
+                enabled: true
+                peers:
+                  - name: "Test-WG-Delete-Peer"
+                    public_key: "{{ t_key_peer_2 }}"
+                    allowed_ips: ["10.98.0.2/32"]
+
+        - name: Include wireguard role (extra server)
+          include_role:
+            name: wireguard
+
+        - name: Set configuration without the extra server and without Test-WG-Peer-2
+          set_fact:
+            wireguard_servers:
+              - name: "Test-WG-Server"
+                listen_port: 51821
+                mtu: 1400
+                private_key: "{{ t_key_server }}"
+                local_ip: "10.99.0.1"
+                enabled: true
+                peers:
+                  - name: "Test-WG-Peer-1"
+                    public_key: "{{ t_key_peer_1 }}"
+                    allowed_ips: ["10.99.0.2/32"]
+                    keepalive: 30
+
+        - name: Include wireguard role (should delete server and peers)
+          include_role:
+            name: wireguard
+
+        - name: Read WireGuard servers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_cleanup_servers
+
+        - name: Read WireGuard peers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard/peer?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: verify_cleanup_peers
+
+        - name: Check cleanup deleted the right objects
+          assert:
+            that:
+              - verify_cleanup_servers.json.result.data | map(attribute='name') | list == ['Test-WG-Server']
+              - verify_cleanup_peers.json.result.data | map(attribute='name') | list == ['Test-WG-Peer-1']
+            fail_msg: "WireGuard cleanup wrong: servers={{ verify_cleanup_servers.json.result.data | map(attribute='name') | list }} peers={{ verify_cleanup_peers.json.result.data | map(attribute='name') | list }}"
+            success_msg: "✓ Cleanup removed extra server and peers, kept Test-WG-Server and Test-WG-Peer-1"
+
+    # ==========================================
+    # PHASE 4: IDEMPOTENCY - No Changes
+    # ==========================================
+    - name: "PHASE 4: IDEMPOTENCY - Run again without changes"
+      block:
+        - name: Include wireguard role again
+          include_role:
+            name: wireguard
+
+        - name: Read WireGuard servers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: state_after_idempotency
+
+        - name: Read WireGuard peers
+          uri:
+            url: "{{ omada_api_base }}/setting/wireguard/peer?currentPage=1&currentPageSize=50"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: peers_after_idempotency
+
+        - name: Verify configuration unchanged (idempotency)
+          assert:
+            that:
+              - _create_wg_server_result is skipped
+              - _update_wg_server_result is skipped
+              - _create_wg_peer_result is skipped
+              - _update_wg_peer_result is skipped
+              - state_after_idempotency.json.result.data == verify_cleanup_servers.json.result.data
+              - peers_after_idempotency.json.result.data == verify_cleanup_peers.json.result.data
+            fail_msg: "WireGuard configuration changed on re-run (not idempotent)"
+            success_msg: "✓ Idempotency check passed - no changes made"
+
+    - name: Display WireGuard test results
+      debug:
+        msg:
+          - "SUCCESS: WireGuard configuration test passed"
+          - "  ✓ CREATE: server and peer"
+          - "  ✓ UPDATE: server updated in place, peer updated, peer added"
+          - "  ✓ CLEANUP: extra server and peer removed"
+          - "  ✓ IDEMPOTENCY: No changes on re-run"

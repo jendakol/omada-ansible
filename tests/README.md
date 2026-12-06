@@ -39,6 +39,9 @@ All tests validate the complete lifecycle: **CREATE** → **UPDATE** → **IDEMP
 | **security_firewall** | Firewall Rules | ACL rules, inter-VLAN policies, rule ordering |
 | **services_multicast** | mDNS Forwarding | Multicast service discovery across VLANs |
 | **nat_port_forward** | Port Forwarding | NAT port forwarding, port changes |
+| **infra_dhcp_reservations** | DHCP Reservations | Manual reservations, IP/name/enabled updates, cleanup |
+| **services_wireguard** | WireGuard VPN | Servers and peers (works without a gateway), updates, cleanup |
+| **cleanup** | Auto-cleanup | Deletion of objects removed from config for every resource type, incl. referenced objects removed together with their referrers (VLAN, PPSK profile, IP groups) |
 
 **Status**: ✅ All tests passing (7/7 tests, 100% success rate)
 
