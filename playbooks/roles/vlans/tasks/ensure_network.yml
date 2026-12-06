@@ -176,6 +176,25 @@
   until: (_create_result.status | default(-1) | int) != -1 and (_create_result.status | default(-1) | int) < 500
   tags: [vlans]
 
+- name: Compare existing network with desired configuration
+  set_fact:
+    _network_unchanged: >-
+      {{
+        _existing_network.name == _network_config.name
+        and _existing_network.gatewaySubnet | default('') == _gateway_subnet
+        and (_existing_network.dhcpSettings.enable | default(false) | bool) == (_dhcp_settings.enable | bool)
+        and _existing_network.dhcpSettings.ipRangePool | default([]) == _dhcp_settings.ipRangePool
+        and (_existing_network.dhcpSettings.leasetime | default(0) | int) == (_dhcp_settings.leasetime | int)
+        and _existing_network.dhcpSettings.dhcpns | default('auto') == _dhcp_settings.dhcpns
+        and (_dhcp_settings.dhcpns == 'auto' or (
+          _existing_network.dhcpSettings.priDns | default('') == _dhcp_settings.priDns | default('')
+          and _existing_network.dhcpSettings.sndDns | default('') == _dhcp_settings.sndDns | default('')))
+        and (_existing_network.igmpSnoopEnable | default(false) | bool) == _network_config.igmpSnoopEnable
+        and (_existing_network.isolation | default(false) | bool) == _network_config.isolation
+      }}
+  when: _existing_network != '' and _existing_network is not none
+  tags: [vlans]
+
 - name: Check network parameters for update (OpenAPI param-check)
   uri:
     url: "{{ omada_openapi_base }}/networks/param-check"
@@ -187,7 +206,7 @@
     status_code: [200, 400]
     return_content: true
   register: _param_check_update_result
-  when: _existing_network != '' and _existing_network is not none
+  when: _existing_network != '' and _existing_network is not none and not (_network_unchanged | bool)
   changed_when: false
   failed_when: false
   retries: "{{ omada_api_retries | default(3) }}"
@@ -257,7 +276,7 @@
     status_code: [200, 204]
     return_content: true
   register: _update_result
-  when: _existing_network != '' and _existing_network is not none and (_param_check_update_result.status | default(200)) == 200
+  when: _existing_network != '' and _existing_network is not none and not (_network_unchanged | bool) and (_param_check_update_result.status | default(200)) == 200
   changed_when: _update_result.status in [200, 204] and (_update_result.json.errorCode | default(0)) == 0
   failed_when: _update_result.status not in [200, 204] or (_update_result.json is defined and (_update_result.json.errorCode | default(0)) != 0)
   retries: "{{ omada_api_retries | default(3) }}"

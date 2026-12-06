@@ -190,6 +190,13 @@
       {{
         (_existing_ip_group.ipList | default([]) | map(attribute='ip') | list | sort) ==
         (_ip_list | map(attribute='ip') | list | sort)
+        and (_existing_ip_group.ipList | default([]) | map(attribute='mask', default='') | map('string') | list | sort) ==
+        (_ip_list | map(attribute='mask', default='') | map('string') | list | sort)
+        and (_existing_ip_group.ipList | default([]) | map(attribute='description', default='') | map('string') | list | sort) ==
+        (_ip_list | map(attribute='description', default='') | map('string') | list | sort)
+        and (group_type != 1 or
+          ((_existing_ip_group.portList | default([]) | map('string') | list | sort) ==
+           (_port_list | default([]) | map('string') | list | sort)))
       }}
   when: _existing_ip_group != '' and _existing_ip_group is not none and (_ip_group_type | int == 0)
   tags: [ip_groups]
@@ -305,7 +312,7 @@
   when:
     - _existing_ip_group != '' and _existing_ip_group is not none
     - _ip_group_type | int == 0
-    - _ip_lists_match | default(false) == false or (group_type == 1)
+    - not (_ip_lists_match | default(false))
   changed_when: _update_ip_group_result.status in [200, 204] and (_update_ip_group_result.json.errorCode | default(0)) == 0
   failed_when: _update_ip_group_result.status not in [200, 204] or (_update_ip_group_result.json is defined and (_update_ip_group_result.json.errorCode | default(0)) != 0)
   tags: [ip_groups]

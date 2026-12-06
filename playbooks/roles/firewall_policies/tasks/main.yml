@@ -356,6 +356,26 @@
   when: omada_api_debug | default(false) and _firewall_supported
   tags: [firewall]
 
+- name: Determine which ACL types need reordering
+  set_fact:
+    _acl_index_by_id: >-
+      {{
+        dict((_acls_after_update.results | map(attribute='json.result.data') | map('default', []) | flatten)
+          | map(attribute='id')
+          | zip((_acls_after_update.results | map(attribute='json.result.data') | map('default', []) | flatten)
+            | map(attribute='index')))
+      }}
+  when: _firewall_supported
+  tags: [firewall]
+
+- name: Compare current and desired ACL order
+  set_fact:
+    _reorder_gateway_needed: "{{ (_reorder_gateway | dict2items | map(attribute='key') | map('extract', _acl_index_by_id) | map('int') | list) != (_reorder_gateway | dict2items | map(attribute='value') | map('int') | list) }}"
+    _reorder_switch_needed: "{{ (_reorder_switch | dict2items | map(attribute='key') | map('extract', _acl_index_by_id) | map('int') | list) != (_reorder_switch | dict2items | map(attribute='value') | map('int') | list) }}"
+    _reorder_eap_needed: "{{ (_reorder_eap | dict2items | map(attribute='key') | map('extract', _acl_index_by_id) | map('int') | list) != (_reorder_eap | dict2items | map(attribute='value') | map('int') | list) }}"
+  when: _firewall_supported
+  tags: [firewall]
+
 - name: Reorder Gateway ACL rules using modifyIndex API
   uri:
     url: "{{ omada_api_base }}/cmd/acls/modifyIndex"
@@ -369,7 +389,7 @@
     status_code: [200]
     return_content: true
   register: _reorder_gateway_result
-  when: _firewall_supported and (_reorder_gateway | length > 0)
+  when: _firewall_supported and (_reorder_gateway | length > 0) and _reorder_gateway_needed
   changed_when: true
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
@@ -389,7 +409,7 @@
     status_code: [200]
     return_content: true
   register: _reorder_switch_result
-  when: _firewall_supported and (_reorder_switch | length > 0)
+  when: _firewall_supported and (_reorder_switch | length > 0) and _reorder_switch_needed
   changed_when: true
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
@@ -409,7 +429,7 @@
     status_code: [200]
     return_content: true
   register: _reorder_eap_result
-  when: _firewall_supported and (_reorder_eap | length > 0)
+  when: _firewall_supported and (_reorder_eap | length > 0) and _reorder_eap_needed
   changed_when: true
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"

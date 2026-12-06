@@ -408,7 +408,9 @@
     status_code: [200, 204]
     return_content: true
   register: _update_acl_result
-  when: _existing_acl_rule != '' and _existing_acl_rule is not none
+  when:
+    - _existing_acl_rule != '' and _existing_acl_rule is not none
+    - not (_existing_acl_rule | omada_matches(_acl_config))
   changed_when: _update_acl_result.status in [200, 204] and (_update_acl_result.json.errorCode | default(0)) == 0
   failed_when: _update_acl_result.status not in [200, 204] or (_update_acl_result.json is defined and (_update_acl_result.json.errorCode | default(0)) != 0)
   retries: "{{ omada_api_retries | default(3) }}"

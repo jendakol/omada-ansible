@@ -156,7 +156,7 @@
     status_code: [200, 204]
     return_content: true
   register: _update_mdns_result
-  when: multicast_forwarding is defined and (multicast_forwarding.enabled | default(false)) and _mdns_supported and _existing_mdns_rule != '' and _existing_mdns_rule is not none
+  when: multicast_forwarding is defined and (multicast_forwarding.enabled | default(false)) and _mdns_supported and _existing_mdns_rule != '' and _existing_mdns_rule is not none and not (_existing_mdns_rule | omada_matches(_mdns_rule_config))
   changed_when: _update_mdns_result.status in [200, 204] and (_update_mdns_result.json.errorCode | default(0)) == 0
   failed_when: _update_mdns_result.status not in [200, 204] or (_update_mdns_result.json is defined and (_update_mdns_result.json.errorCode | default(0)) != 0)
   retries: "{{ omada_api_retries | default(3) }}"
