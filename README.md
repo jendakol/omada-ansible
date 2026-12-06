@@ -22,6 +22,13 @@ including:
 - **WireGuard VPN**: Manage VPN server and peer configurations
 - **Multicast Services**: Enable mDNS/Bonjour forwarding across VLANs
 
+### omada-api service (REST + MCP)
+
+[`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
+`omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
+change against the live controller and applies it in about a second, committing the edited YAML to git.
+Currently covers port forwarding.
+
 ### What is missing
 
 Intentionally, this playbook is missing complete WAN settings (besides other things I didn't need). The main reason is
@@ -413,6 +420,10 @@ Manages NAT port forwarding rules.
 - TCP/UDP protocol support
 - External to internal port mapping
 - Enable/disable individual rules
+- Implemented by the `omada_port_forward` module (one controller session, writes only what differs,
+  supports `--check` together with `--skip-tags always`, since the `omada_controller` login role still
+  breaks check mode); the logic is shared with the [omada-api service](service/README.md)
+- Optional allowlist guard `omada_port_forward_allowed_external_ports`
 
 #### wireguard
 

@@ -1,0 +1,34 @@
+# omada-api service configuration (mounted at /config/omada-api.yml).
+# Keep the real file in your private config repo.
+
+# Inventory directory as seen inside the container (contains group_vars/all/).
+# Mount the whole git repo so commits work, e.g. -v /srv/my-config:/srv/my-config
+inventory_dir: /srv/my-config/omada-inventory
+
+# Controller connection; omitted keys come from the inventory (00_controller.yml).
+controller: {}
+#  url: https://omada.example.com
+#  verify_ssl: true
+
+git:
+  enabled: true                 # commit edited YAML after a successful apply (never pushes)
+  author_name: omada-api
+  author_email: omada-api@localhost
+
+guards:
+  port_forward:
+    # Enabled rules may only expose these external ports. Remove to disable the guard.
+    allowed_external_ports: ["80", "443"]
+
+# Bearer tokens, stored as sha256 hex of the token:
+#   token=$(openssl rand -hex 24); echo -n "$token" | sha256sum
+# Scopes: read (list, pending, plan), edit (change YAML, discard), apply (apply + commit).
+tokens:
+  - name: claude
+    sha256: 0000000000000000000000000000000000000000000000000000000000000000
+    scopes: [read, edit, apply]
+  - name: dashboard
+    sha256: 1111111111111111111111111111111111111111111111111111111111111111
+    scopes: [read]
+
+audit_log: /data/audit.jsonl

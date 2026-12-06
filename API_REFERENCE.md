@@ -34,6 +34,15 @@ Response Body: {
 }
 ```
 
+Subsequent requests send the token as `Csrf-Token: <auth-token>` header together with the
+`TPOMADA_SESSIONID` cookie (a cookie-keeping HTTP session is enough).
+
+### Logout
+```
+POST /{omadacId}/api/v2/logout
+Response: {"errorCode": 0, "msg": "Success."}
+```
+
 ## Networks (VLANs)
 
 ### List Networks
@@ -49,9 +58,58 @@ GET /api/v2/sites/{siteId}/setting/wan/networks
 
 Response: {
   "result": {
-    "portUuids": ["1_<uuid>"],
-    "wanPortSettings": [...]
+    "portUuids": ["1_<uuid>", "2_<uuid>"],      # active WAN ports
+    "wanPortSettings": [
+      {"portName": "WAN2", "portUuid": "2_<uuid>", ...}
+    ]
   }
+}
+```
+
+## NAT Port Forwarding
+
+List endpoints are paginated: `result.totalRows`, `result.currentPage`, `result.data`.
+
+### List Port Forwarding Rules
+```
+GET /api/v2/sites/{siteId}/setting/transmission/portForwardings?currentPage=1&currentPageSize=100
+
+Response: {
+  "result": {
+    "totalRows": 1, "currentPage": 1, "currentSize": 100,
+    "data": [{
+      "id": "<rule-id>",
+      "site": "<site-id>",
+      "name": "web-https",
+      "status": true,                 # enabled
+      "from": 0,
+      "interfaceWanPortId": ["2_<uuid>"],
+      "virtualWanId": [],
+      "externalPort": "443",          # string, may be a range "8000-8010"
+      "forwardIp": "192.0.2.10",
+      "forwardPort": "443",
+      "protocol": 1,                  # 0=TCP+UDP, 1=TCP, 2=UDP
+      "dMZ": false,
+      "resource": 0,                  # read-only fields below
+      "existWanIp": false,
+      "existVirtualWan": false,
+      "featureDescription": [...]
+    }],
+    "supportWanIp": ..., "supportVirtualWan": ..., "supportByDsLiteAndMapE": ...
+  }
+}
+```
+
+### Create / Update / Delete Port Forwarding Rule
+```
+POST   /api/v2/sites/{siteId}/setting/transmission/portForwardings
+PUT    /api/v2/sites/{siteId}/setting/transmission/portForwardings/{ruleId}
+DELETE /api/v2/sites/{siteId}/setting/transmission/portForwardings/{ruleId}
+
+Body (POST/PUT): {
+  "name": "web-https", "status": true, "externalPort": "443", "forwardIp": "192.0.2.10",
+  "forwardPort": "443", "protocol": 1, "dMZ": false, "from": 0,
+  "interfaceWanPortId": ["2_<uuid>"], "virtualWanId": []
 }
 ```
 

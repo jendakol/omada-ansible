@@ -1,0 +1,112 @@
+# omada_core + omada-api
+
+Fast path for changing the Omada setup without waiting for a full Ansible run.
+
+- **`omada_core`**: a Python library that talks to the controller API v2 in **one session**: it fetches live
+  state once, diffs it with the inventory, and writes only what differs.
+  The Ansible modules (`playbooks/roles/*/library`) use it too, so the logic is shared.
+  The parts Ansible imports (`client`, `changes`, resource modules) must stay **Python 3.6 compatible**
+  and depend only on `requests`, because the `ansible-runner` image runs modules with platform-python 3.6.
+- **`omada-api`**: a Docker service exposing the same operations as a **REST API** (`/api/v1`) and an
+  **MCP server** (`/mcp`, streamable HTTP).
+
+The YAML inventory in git remains the **source of truth**. The API edits the YAML (preserving comments and
+formatting), and `apply` pushes it to the controller and commits the edited files. Direct controller edits would be
+wiped by `omada_auto_cleanup` anyway.
+
+Covered resources: **port forwarding**. Other resources still go through the Ansible roles.
+
+## Workflow
+
+```
+set/delete (edit YAML) ─► pending (git diff) ─► plan (live diff, plan_id) ─► apply(plan_id) ─► git commit
+                                     └────────── discard (git checkout of edited files)
+```
+
+- `plan` is read-only. It returns the changes (`create` / `update` with field diffs / `delete`) and guard violations.
+- `apply` refuses with **409** when the inventory files or the controller changed since the plan (hash of the
+  inventory files + a fresh diff must match), so you always apply exactly what you reviewed.
+  Plans expire after 15 minutes.
+- Order: create/update first, then deletes. The YAML is committed **only after a successful apply**, with
+  `git commit --only -- <files>`, so other staged or dirty files in the repo are left alone. It never pushes.
+- Only files edited through the service (tracked in memory since its start) are committed, and a failed commit is
+  reported in the apply result and retried by the next apply. If the plan included other uncommitted inventory edits,
+  the response carries a warning.
+- Edits, plan and apply are serialized by one lock (single process).
+
+## REST API
+
+All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
+
+| Method | Path | Scope | |
+|---|---|---|---|
+| GET | `/health` | – | liveness |
+| GET | `/api/v1/port-forwards` | read | rules from YAML |
+| GET | `/api/v1/port-forwards/{name}` | read | |
+| PATCH | `/api/v1/port-forwards/{name}` | edit | create or patch; `null` removes a key |
+| DELETE | `/api/v1/port-forwards/{name}` | edit | |
+| GET | `/api/v1/pending` | read | uncommitted inventory diff |
+| POST | `/api/v1/discard` | edit | revert files edited through the service |
+| POST | `/api/v1/plan` | read | |
+| POST | `/api/v1/apply` | apply | `{"plan_id": "...", "message": "optional commit message"}` |
+
+Errors: 401 no or invalid token, 403 missing scope, 404 unknown rule or plan, 409 stale plan, 422 invalid rule or guard,
+502 controller error.
+
+```bash
+H="Authorization: Bearer $TOKEN"
+curl -s -X PATCH -H "$H" -H 'Content-Type: application/json' \
+  -d '{"external_port":"443","forward_port":"8443","forward_device":"server-01"}' \
+  localhost:8014/api/v1/port-forwards/web
+PLAN=$(curl -s -X POST -H "$H" localhost:8014/api/v1/plan)
+echo "$PLAN"   # review
+curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
+  -d "{\"plan_id\": \"$(echo "$PLAN" | jq -r .id)\"}" localhost:8014/api/v1/apply
+```
+
+## MCP
+
+Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `pending_changes`, `discard_changes`,
+`plan`, `apply`. These are the same operations, scopes and audit as REST.
+
+```bash
+claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Authorization: Bearer $TOKEN"
+```
+
+## Guards
+
+- `guards.port_forward.allowed_external_ports`: enabled rules may only use these external ports. It is checked on
+  edit and again on plan/apply, so hand edits are caught too. The Ansible role has the same guard via
+  `omada_port_forward_allowed_external_ports`.
+- Rules are validated on edit: required fields, port format, protocol, known `forward_device`, exclusive keys.
+
+## Audit
+
+Every edit, plan and apply (including errors and denied requests) is logged as one JSON line to stdout and to
+`audit_log`.
+
+## Configuration and deployment
+
+See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml.example) and
+[`examples/service/omada-api_recreate.sh`](../examples/service/omada-api_recreate.sh).
+
+- Mount the whole git repository of the inventory at the same path, read-write, and run the container as the repo
+  owner (`--user uid:gid`).
+- Controller credentials come from the inventory (`00_controller.yml`) unless overridden in `controller:`.
+- Bind to `127.0.0.1` (or a private Docker network). Tokens are the only authentication.
+
+## Development
+
+```bash
+cd service
+python3 -m venv .venv && .venv/bin/pip install -e '.[service,test]'
+.venv/bin/pytest
+```
+
+The tests use an in-memory fake controller and a throwaway git repo. To check Python 3.6 compatibility of the
+Ansible-facing part:
+
+```bash
+docker run --rm -v "$PWD":/svc:ro quay.io/ansible/ansible-runner \
+  /usr/libexec/platform-python -c "import sys; sys.path.insert(0, '/svc/src'); import omada_core.port_forward"
+```

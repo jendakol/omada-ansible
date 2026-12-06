@@ -29,3 +29,8 @@ vault_pass
 
 # Vault for testing
 tests/inventories/test/group_vars/all/vault.yml
+
+# Service dev
+.pytest_cache/
+.venv/
+*.egg-info/

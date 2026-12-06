@@ -188,6 +188,10 @@ port_forward_rules:
     protocol: tcp
     wan_interfaces: ["SFP WAN/LAN1", "WAN2"]  # Multiple WANs
     description: "Service accessible via both WANs"
+
+# Optional guard: enabled rules may only expose these external ports
+# (the run fails instead of opening anything else).
+omada_port_forward_allowed_external_ports: ["80", "443"]
 ```
 
 #### Multicast/Bonjour forwarding

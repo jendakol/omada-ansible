@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "omada-api"
+version = "0.1.0"
+description = "Fast Omada controller sync (omada_core) and REST/MCP service over a YAML inventory"
+requires-python = ">=3.8"
+license = { text = "MIT" }
+dependencies = ["requests>=2.22"]
+
+[project.optional-dependencies]
+service = [
+    "ruamel.yaml>=0.18",
+    "fastapi>=0.115",
+    "uvicorn>=0.30",
+    "mcp>=2.3,<3",
+]
+test = ["pytest>=7", "httpx>=0.27"]
+
+[project.scripts]
+omada-api = "omada_service.app:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
