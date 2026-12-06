@@ -13,6 +13,7 @@
     - role: omada_controller
     - role: vlans
     - role: dhcp_reservations
+    - role: ppsk_profiles
     - role: wifi
     - role: ip_groups
     - role: firewall_policies
