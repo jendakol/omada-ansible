@@ -1,0 +1,6 @@
+---
+# Copy to vault.yml (gitignored) and fill in your own controller.
+# The tests create, modify and delete an isolated site named "Test-Automation" on it.
+vault_omada_controller_url: "https://omada.example.com"
+vault_omada_username: "admin-username"
+vault_omada_password: "admin-password"

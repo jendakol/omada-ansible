@@ -170,11 +170,11 @@ Creates the "Test-Automation" site on your controller. Reuses existing site if p
 
 ## Test Configuration
 
-Tests connect to your production controller but use a separate isolated site:
+Tests connect to your controller but use a separate isolated site:
 
 ```yaml
 # Location: tests/inventories/test/group_vars/all/00_controller.yml
-omada_controller_url: "{{ vault_omada_controller_url }}"  # your controller, set in vault.yml
+omada_controller_url: "{{ vault_omada_controller_url }}"  # see vault.yml.example
 omada_site: "Test-Automation"  # Isolated test site
 omada_username: "{{ vault_omada_username }}"
 omada_password: "{{ vault_omada_password }}"
@@ -196,62 +196,18 @@ All test data uses "Test-" prefix for easy identification:
 
 ### Setting Up Test Credentials
 
-**Ansible Vault is optional.** Configure credentials with or without encryption:
+The tests run against your own controller, in an isolated `Test-Automation` site.
 
-**Option 1: Without Vault (simpler, recommended for private repos)**
-
-Edit `tests/inventories/test/group_vars/all/00_controller.yml` directly:
-```yaml
-omada_controller_url: "https://omada.example.com"
-omada_username: "your-username"
-omada_password: "your-password"
-```
-
-**Option 2: With Vault (extra security layer)**
-
-1. Create vault password file:
 ```bash
-mkdir -p ~/.ansible
-echo "your-vault-password" > ~/.ansible/vault_pass
-chmod 600 ~/.ansible/vault_pass
+cd tests/inventories/test/group_vars/all
+cp vault.yml.example vault.yml   # gitignored
+chmod 600 vault.yml
+# edit vault.yml: controller URL, admin username and password
 ```
 
-2. Create encrypted vault file:
-```bash
-# Create vault file (this file is gitignored - won't be committed)
-cat > tests/inventories/test/group_vars/all/vault.yml << 'EOF'
----
-# Test Controller Credentials
-# Encrypted values for testing
-vault_omada_controller_url: "https://omada.example.com"
-vault_omada_username: !vault |
-          $ANSIBLE_VAULT;1.1;AES256
-          <your-encrypted-username>
-
-vault_omada_password: !vault |
-          $ANSIBLE_VAULT;1.1;AES256
-          <your-encrypted-password>
-EOF
-```
-
-3. Encrypt values:
-```bash
-# Encrypt username
-ansible-vault encrypt_string 'your-username' --name 'vault_omada_username'
-
-# Encrypt password
-ansible-vault encrypt_string 'your-password' --name 'vault_omada_password'
-
-# Copy the output into tests/inventories/test/group_vars/all/vault.yml
-```
-
-4. Reference vault variables in 00_controller.yml:
-```yaml
-omada_username: "{{ vault_omada_username }}"
-omada_password: "{{ vault_omada_password }}"
-```
-
-**Note**: The vault.yml file is listed in `.gitignore` and will not be committed.
+Encryption is optional. To encrypt the file, store a vault password in
+`~/.ansible/vault_pass` and run `ansible-vault encrypt vault.yml`; the test
+scripts pick the password file up automatically.
 
 ## Troubleshooting
 

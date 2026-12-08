@@ -11,6 +11,17 @@
     test_site_name: "Test-Automation"
 
   tasks:
+    - name: Check that controller credentials are configured
+      assert:
+        that:
+          - omada_controller_url | default('') | length > 0
+          - omada_username | default('') | length > 0
+          - omada_password | default('') | length > 0
+        quiet: true
+        fail_msg: >-
+          Controller credentials are missing: copy
+          tests/inventories/test/group_vars/all/vault.yml.example to vault.yml and fill it in.
+
     - name: Authenticate to controller
       block:
         - name: Get controller info
