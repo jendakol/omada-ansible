@@ -68,8 +68,9 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/Error'
-          description: Controller error
+                $ref: '#/components/schemas/ApplyFailure'
+          description: Controller error; if a write failed part way, `applied` lists what was changed and nothing is 
+            committed
       security:
       - bearer: []
       summary: Apply
@@ -382,6 +383,32 @@ paths:
       x-required-scope: edit
 components:
   schemas:
+    ApplyFailure:
+      properties:
+        applied:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/Change'
+            type: array
+          - type: 'null'
+          description: Changes already made before the failure
+          title: Applied
+        detail:
+          anyOf:
+          - type: string
+          - items: {}
+            type: array
+          description: Message, or a list of validation errors for malformed requests
+          title: Detail
+        failed:
+          anyOf:
+          - $ref: '#/components/schemas/Change'
+          - type: 'null'
+          description: The change that failed
+      required:
+      - detail
+      title: ApplyFailure
+      type: object
     ApplyRequest:
       properties:
         message:
@@ -732,6 +759,7 @@ components:
       title: PortForward
       type: object
     PortForwardFields:
+      additionalProperties: false
       description: Inventory fields of a port forward rule; omitted = unchanged, null = remove the key.
       properties:
         description:

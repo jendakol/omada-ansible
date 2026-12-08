@@ -29,9 +29,12 @@ set/delete (edit YAML) ─► pending (git diff) ─► plan (live diff, plan_id
   Plans expire after 15 minutes.
 - Order: create/update first, then deletes. The YAML is committed **only after a successful apply**, with
   `git commit --only -- <files>`, so other staged or dirty files in the repo are left alone. It never pushes.
-- Only files edited through the service (tracked in memory since its start) are committed, and a failed commit is
-  reported in the apply result and retried by the next apply. If the plan included other uncommitted inventory edits,
-  the response carries a warning.
+- Only files edited through the service are committed (and reverted by `discard`). The list survives restarts in
+  `omada-api-state.json` inside the git dir. `discard` also removes a file the service created.
+  A failed commit is reported in the apply result and retried by the next apply. If the plan included other
+  uncommitted inventory edits, the response carries a warning.
+- If a controller write fails part way, apply returns 502 with `applied` (already on the controller) and `failed`;
+  nothing is committed. Plan again to finish, or edit the inventory back and apply.
 - Edits, plan and apply are serialized by one lock (single process).
 
 ## REST API
@@ -60,6 +63,7 @@ while it is stale).
 
 Errors: 401 no or invalid token, 403 missing scope, 404 unknown rule or plan, 409 stale plan, 422 invalid rule or guard,
 502 controller error.
+Unknown fields are rejected. A rule name may contain `/`.
 
 ```bash
 H="Authorization: Bearer $TOKEN"
@@ -86,7 +90,8 @@ claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Author
 - `guards.port_forward.allowed_external_ports`: enabled rules may only use these external ports. It is checked on
   edit and again on plan/apply, so hand edits are caught too. The Ansible role has the same guard via
   `omada_port_forward_allowed_external_ports`.
-- Rules are validated on edit: required fields, port format, protocol, known `forward_device`, exclusive keys.
+- Rules are validated on edit: required fields, ports 1-65535 (ranges ascending), IPv4 address, protocol,
+  known `forward_device`, exclusive keys. Plan and the Ansible role apply the same checks.
 
 ## Audit
 
@@ -115,4 +120,5 @@ python3 -m venv .venv && .venv/bin/pip install -e '.[service,test]'
 .venv/bin/pytest
 ```
 
-The tests use an in-memory fake controller and a throwaway git repo.
+The tests use an in-memory fake controller and a throwaway git repo. `tests/test_guards.py` holds the rules for
+new resources: scopes match the schema, every REST operation has an MCP tool, responses carry no secrets.

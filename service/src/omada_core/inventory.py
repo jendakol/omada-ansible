@@ -9,7 +9,7 @@ from typing import Any
 
 from ruamel.yaml import YAML
 from ruamel.yaml.comments import CommentedMap, CommentedSeq
-from ruamel.yaml.error import CommentMark
+from ruamel.yaml.error import CommentMark, YAMLError
 from ruamel.yaml.tokens import CommentToken
 
 from .changes import InventoryError
@@ -45,7 +45,10 @@ class Inventory:
     def reload(self) -> None:
         self.vars, self.owner = {}, {}
         for path in self.files():
-            data = _yaml().load(path.read_text()) or {}
+            try:
+                data = _yaml().load(path.read_text()) or {}
+            except YAMLError as e:
+                raise InventoryError(f"{path.name}: invalid YAML: {e}") from e
             if not isinstance(data, dict):
                 raise InventoryError(f"{path.name}: top level must be a mapping")
             for k, v in data.items():
@@ -74,13 +77,14 @@ class Inventory:
         if data is None:
             data = y.load(f"---\n{key}: []\n")
         if data.get(key) is None:
-            data[key] = []
+            data[key] = CommentedSeq()
         _edit_seq_keeping_comments(data, key, fn)
         buf = io.StringIO()
         y.dump(data, buf)
         text = buf.getvalue()
         if not text.startswith("---"):
             text = "---\n" + text
+        _check_dump(path, text, key, data[key])
         tmp = path.with_name("." + path.name + ".tmp")
         tmp.write_text(text)
         os.replace(str(tmp), str(path))
@@ -141,6 +145,16 @@ def _edit_seq_keeping_comments(data: Any, key: str, fn: Callable[[list[Any]], No
     first_id = id(before[0]) if before else None
     fn(seq)
     after = list(seq)
+    if not before:
+        seq.fa.set_block_style()  # an emptied list is stored as `[]`
+    elif not after:
+        # nothing left to hang comments on: drop the item headers, keep what followed the list
+        seq.ca.comment = seq.ca.end = None
+        if key in data.ca.items:
+            data.ca.items[key][3] = None
+        if trailer is not None:
+            _comment_after_key(data, key, CommentToken(trailer, CommentMark(0), None))
+        return
     for i, item in enumerate(after):
         if not isinstance(item, CommentedMap):
             item = seq[i] = CommentedMap(item)
@@ -159,6 +173,26 @@ def _edit_seq_keeping_comments(data: Any, key: str, fn: Callable[[list[Any]], No
         toks = [CommentToken(text.strip() + "\n", CommentMark(_indent(text)), None)] if text else None
         seq.ca.comment = [None, toks] if toks else None
         data.ca.items.setdefault(key, [None] * 4)[3] = toks
+
+
+def _comment_after_key(data: Any, key: str, token: CommentToken) -> None:
+    keys = list(data.keys())
+    i = keys.index(key) + 1
+    if i == len(keys):
+        data.ca.end = [token] + (data.ca.end or [])
+        return
+    entry = data.ca.items.setdefault(keys[i], [None] * 4)
+    entry[1] = [token] + (entry[1] or [])
+
+
+def _check_dump(path: Path, text: str, key: str, value: Any) -> None:
+    """Never replace a file with something that does not read back as intended."""
+    try:
+        ok = plain(_yaml().load(text)[key]) == plain(value)
+    except (YAMLError, KeyError, TypeError):
+        ok = False
+    if not ok:
+        raise InventoryError(f"{path.name}: the edit would corrupt the file; edit it by hand")
 
 
 def _indent(text: str) -> int:

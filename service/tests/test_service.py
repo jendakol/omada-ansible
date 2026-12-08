@@ -1,34 +1,4 @@
-import hashlib
 import json
-
-import pytest
-from fakes import FakeController, live_rule
-from fastapi.testclient import TestClient
-
-from omada_core.engine import Engine
-from omada_core.gitops import Git
-from omada_service.app import create_app
-from omada_service.config import Config, Token
-
-
-def sha(s):
-    return hashlib.sha256(s.encode()).hexdigest()
-
-
-@pytest.fixture
-def client(repo, tmp_path):
-    ctl = FakeController([live_rule("web", "443"), live_rule("ssh", "29", fwd="22")])
-    conf = Config(inventory_dir=str(repo["inv"]), audit_log=str(tmp_path / "audit.jsonl"), tokens=[
-        Token("admin", sha("admin-token"), ["read", "edit", "apply"]),
-        Token("viewer", sha("viewer-token"), ["read"]),
-    ], guards={"port_forward": {"allowed_external_ports": ["443", "29", "80"]}})
-    eng = Engine(conf.inventory_dir, guards=conf.guards, git=Git(conf.inventory_dir, "omada-api", "a@example.invalid"),
-                 client_factory=ctl)
-    with TestClient(create_app(conf, eng)) as c:
-        c.ctl = ctl
-        c.audit = tmp_path / "audit.jsonl"
-        yield c
-
 
 ADMIN = {"Authorization": "Bearer admin-token"}
 VIEWER = {"Authorization": "Bearer viewer-token"}

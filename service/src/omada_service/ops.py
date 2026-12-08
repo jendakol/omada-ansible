@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from omada_core.engine import Engine
 
@@ -24,6 +24,8 @@ class ScopeError(PermissionError):
 
 class PortForwardFields(BaseModel):
     """Inventory fields of a port forward rule; omitted = unchanged, null = remove the key."""
+
+    model_config = ConfigDict(extra="forbid")
 
     enabled: bool | None = None
     external_port: str | None = Field(None, description="Port or range on the WAN side, e.g. '443' or '8000-8010'")

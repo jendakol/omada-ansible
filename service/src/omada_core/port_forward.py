@@ -1,12 +1,13 @@
 """NAT port forwarding: inventory -> API mapping, diff and apply."""
 
+import ipaddress
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
 from .changes import Change, InventoryError
-from .client import OmadaClient
+from .client import OmadaClient, OmadaError
 
 RESOURCE = "port_forward"
 INVENTORY_KEY = "port_forward_rules"
@@ -34,7 +35,8 @@ class WanInfo:
 
 def _port(rule_name: str, key: str, value: Any) -> str:
     s = str(value) if value is not None else ""
-    if not PORT_RE.match(s):
+    ends = [int(p) for p in s.split("-")] if PORT_RE.match(s) else []
+    if not ends or not all(1 <= p <= 65535 for p in ends) or ends != sorted(ends):
         raise InventoryError(f"port forward {rule_name!r}: invalid {key} {value!r}")
     return s
 
@@ -68,6 +70,10 @@ def desired_payload(rule: dict[str, Any], devices: dict[str, str], wan: WanInfo)
             raise InventoryError(f"port forward {name!r}: device {rule['forward_device']!r} not found or has no ip")
     else:
         raise InventoryError(f"port forward {name!r}: forward_ip or forward_device is required")
+    try:
+        ipaddress.IPv4Address(ip)
+    except ValueError:
+        raise InventoryError(f"port forward {name!r}: invalid IPv4 address {ip!r}") from None
     proto = str(rule.get("protocol", "tcp")).lower()
     if proto not in PROTOCOLS:
         raise InventoryError(f"port forward {name!r}: invalid protocol {rule.get('protocol')!r}")
@@ -190,16 +196,30 @@ def fetch(client: OmadaClient) -> dict[str, Any]:
     }
 
 
+class ApplyError(OmadaError):
+    """A write failed part way; `applied` is already on the controller."""
+
+    def __init__(self, cause: OmadaError, applied: list[dict[str, Any]], failed: dict[str, Any]):
+        done = ", ".join(f"{c['action']} {c['name']}" for c in applied) or "nothing"
+        super().__init__(f"{failed['action']} {failed['name']} failed: {cause} (already applied: {done})",
+                         cause.status, cause.error_code)
+        self.applied = applied
+        self.failed = failed
+
+
 def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
     """Create/update first, delete last (so traffic never loses a rule that is only renamed)."""
     done = []
     ordered = [c for c in changes if c.action != "delete"] + [c for c in changes if c.action == "delete"]
     for c in ordered:
-        if c.action == "create":
-            client.site_request("POST", PATH, json=c.payload)
-        elif c.action == "update":
-            client.site_request("PUT", f"{PATH}/{c.id}", json=c.payload)
-        elif c.action == "delete":
-            client.site_request("DELETE", f"{PATH}/{c.id}")
+        try:
+            if c.action == "create":
+                client.site_request("POST", PATH, json=c.payload)
+            elif c.action == "update":
+                client.site_request("PUT", f"{PATH}/{c.id}", json=c.payload)
+            elif c.action == "delete":
+                client.site_request("DELETE", f"{PATH}/{c.id}")
+        except OmadaError as e:
+            raise ApplyError(e, done, c.to_dict()) from e
         done.append(c.to_dict())
     return done

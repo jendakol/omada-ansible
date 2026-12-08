@@ -31,6 +31,10 @@ class Git:
     def _rel(self, path: Path) -> str:
         return os.path.relpath(str(Path(path).resolve()), str(self.root))
 
+    def git_path(self, name: str) -> Path:
+        """A file inside the git dir (also right for submodules and worktrees)."""
+        return self.root / self._run("rev-parse", "--git-path", name).strip()
+
     def dirty(self, paths: list[Path]) -> list[Path]:
         if not paths:
             return []
@@ -60,10 +64,17 @@ class Git:
         sha = self._run("rev-parse", "HEAD").strip()
         return {"committed": True, "sha": sha, "files": rel}
 
-    def restore(self, paths: list[Path]) -> list[str]:
-        """Drop uncommitted changes of `paths` (tracked files only)."""
-        rel = [self._rel(p) for p in self.dirty(paths)]
-        tracked = self._run("ls-files", "--", *rel).split() if rel else []
-        if tracked:
-            self._run("checkout", "HEAD", "--", *tracked)
-        return tracked
+    def restore(self, paths: list[Path], created: set[Path] = frozenset()) -> list[str]:
+        """Drop uncommitted changes of `paths`; files not in HEAD are removed only if listed in `created`."""
+        done = []
+        for path in self.dirty(paths):
+            rel = self._rel(path)
+            if self._run("ls-tree", "--name-only", "HEAD", "--", rel).strip():
+                self._run("checkout", "HEAD", "--", rel)
+            elif path in created:
+                self._run("rm", "-q", "--cached", "-f", "--ignore-unmatch", "--", rel)
+                path.unlink(missing_ok=True)
+            else:
+                continue
+            done.append(rel)
+        return done

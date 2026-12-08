@@ -91,5 +91,10 @@ class ApplyResult(BaseModel):
     git: GitResult
 
 
+class ApplyFailure(Error):
+    applied: list[Change] | None = Field(None, description="Changes already made before the failure")
+    failed: Change | None = Field(None, description="The change that failed")
+
+
 class Health(BaseModel):
     status: Literal["ok"]

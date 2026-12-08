@@ -10,12 +10,14 @@ from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
+from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 from pydantic import BaseModel, Field
 
 from omada_core.changes import InventoryError
 from omada_core.client import OmadaError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git, GitError
+from omada_core.port_forward import ApplyError
 
 from . import __version__
 from . import config as cfg
@@ -28,6 +30,9 @@ review with pending_changes, then plan, show the plan to the user, and apply(pla
 Apply pushes to the live router and commits the edited files to git; discard_changes reverts edits."""
 
 API_PREFIX = "/api/v1"
+
+# The SDK silently drops unknown tool arguments; a typo must fail instead of "updating" nothing.
+ArgModelBase.model_config["extra"] = "forbid"
 
 ERRORS = [
     (ScopeError, 403), (NotFoundError, 404), (ConflictError, 409), (GuardError, 422),
@@ -122,6 +127,9 @@ def build_mcp(ops: Ops) -> MCPServer:
                                        protocol=protocol, forward_device=forward_device, forward_ip=forward_ip,
                                        wan_interfaces=wan_interfaces, description=description).items()
                  if v is not None}
+        unknown = sorted(set(remove or []) - set(PortForwardFields.model_fields))
+        if unknown:
+            raise ToolError(f"unknown field(s) in remove: {', '.join(unknown)}")
         for k in remove or []:
             given[k] = None
         return await run(ops.set_port_forward, name, PortForwardFields(**given))
@@ -193,6 +201,10 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
             return JSONResponse({"detail": str(e).strip("'\"")}, status_code=code)
         app.add_exception_handler(exc, handler)
 
+    def apply_failed(_: Request, e: ApplyError) -> JSONResponse:
+        return JSONResponse({"detail": str(e), "applied": e.applied, "failed": e.failed}, status_code=502)
+    app.add_exception_handler(ApplyError, apply_failed)
+
     @app.get("/health", response_model=sch.Health)
     def health() -> dict[str, str]:
         """Liveness; no token needed."""
@@ -203,7 +215,7 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
     def list_port_forwards() -> list[dict[str, Any]]:
         return ops.list_port_forwards()
 
-    @api.get("/port-forwards/{name}", response_model=sch.PortForward,
+    @api.get("/port-forwards/{name:path}", response_model=sch.PortForward,
              **op("read", "One port forward rule from the inventory.", 404))
     def get_port_forward(name: str) -> dict[str, Any]:
         for r in ops.list_port_forwards():
@@ -211,13 +223,13 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
                 return r
         raise HTTPException(404, f"port forward {name!r} not found")
 
-    @api.patch("/port-forwards/{name}", response_model=sch.EditResult,
+    @api.patch("/port-forwards/{name:path}", response_model=sch.EditResult,
                **op("edit", "Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, "
                             "`null` removes a field.", 422))
     def set_port_forward(name: str, fields: PortForwardFields) -> dict[str, Any]:
         return ops.set_port_forward(name, fields)
 
-    @api.delete("/port-forwards/{name}", response_model=sch.EditResult,
+    @api.delete("/port-forwards/{name:path}", response_model=sch.EditResult,
                 **op("edit", "Remove a rule from the inventory; apply deletes it on the controller.", 404))
     def delete_port_forward(name: str) -> dict[str, Any]:
         return ops.delete_port_forward(name)
@@ -238,10 +250,13 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
     def plan() -> dict[str, Any]:
         return ops.plan()
 
-    @api.post("/apply", response_model=sch.ApplyResult,
-              **op("apply", "Apply a plan to the controller, then commit the edited inventory files (no push). "
-                            "Refused when the inventory or the controller changed since the plan.",
-                   404, 409, 422, 502))
+    apply_op = op("apply", "Apply a plan to the controller, then commit the edited inventory files (no push). "
+                           "Refused when the inventory or the controller changed since the plan.",
+                  404, 409, 422, 502)
+    apply_op["responses"][502] = {"model": sch.ApplyFailure, "description": "Controller error; if a write failed "
+                                  "part way, `applied` lists what was changed and nothing is committed"}
+
+    @api.post("/apply", response_model=sch.ApplyResult, **apply_op)
     def apply(req: ApplyRequest) -> dict[str, Any]:
         return ops.apply(req.plan_id, req.message)
 
