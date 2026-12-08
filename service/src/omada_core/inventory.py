@@ -28,8 +28,8 @@ def _yaml() -> YAML:
 class Inventory:
     """Merged top-level vars of group_vars/all; remembers which file owns which key.
 
-    Values are taken verbatim (no Jinja rendering); keys using templates are not
-    supported by the service.
+    Values are taken verbatim (no Jinja rendering, no vault decryption); keys using templates are not
+    supported by the service. Files encrypted with ansible-vault are skipped.
     """
 
     def __init__(self, root: str):
@@ -45,8 +45,11 @@ class Inventory:
     def reload(self) -> None:
         self.vars, self.owner = {}, {}
         for path in self.files():
+            text = path.read_text()
+            if text.startswith("$ANSIBLE_VAULT"):
+                continue  # encrypted with ansible-vault; set what the service needs in its config instead
             try:
-                data = _yaml().load(path.read_text()) or {}
+                data = _yaml().load(text) or {}
             except YAMLError as e:
                 raise InventoryError(f"{path.name}: invalid YAML: {e}") from e
             if not isinstance(data, dict):
@@ -223,9 +226,14 @@ def controller_settings(inv: Inventory, overrides: dict[str, Any] | None = None)
         "username": o.get("username") or inv.get("omada_username"),
         "password": o.get("password") or inv.get("omada_password"),
         "site": o.get("site") or inv.get("omada_site"),
-        "verify_ssl": bool(o.get("verify_ssl", inv.get("verify_ssl", True))),
+        "verify_ssl": o.get("verify_ssl", inv.get("verify_ssl", True)),
     }
     missing = [k for k, v in s.items() if v in (None, "")]
     if missing:
         raise InventoryError(f"controller settings missing: {', '.join(missing)}")
+    opaque = [k for k, v in s.items() if not isinstance(v, (str, bool)) or "{{" in str(v)]
+    if opaque:
+        raise InventoryError(f"controller settings {', '.join(opaque)} are templates or vault values in the "
+                             "inventory; set them under controller: in the service config")
+    s["verify_ssl"] = bool(s["verify_ssl"])
     return {k: plain(v) for k, v in s.items()}

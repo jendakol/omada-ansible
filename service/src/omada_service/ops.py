@@ -11,6 +11,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from omada_core.engine import Engine
+from omada_core.secrets import mask
 
 from .config import Token
 
@@ -50,7 +51,7 @@ class Ops:
         self._audit_lock = threading.Lock()
 
     def _audit(self, who: str, action: str, args: dict[str, Any], outcome: str, detail: Any = None) -> None:
-        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "token": who, "action": action, "args": args,
+        rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "token": who, "action": action, "args": mask(args),
                "outcome": outcome}
         if detail is not None:
             rec["detail"] = detail

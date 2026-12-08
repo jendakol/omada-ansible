@@ -1,9 +1,8 @@
 """Rules every new resource type has to keep."""
 
-import re
-
 from test_service import mcp_call
 
+from omada_core.secrets import SECRET_KEY as SECRET
 from omada_service.config import SCOPES, Token
 from omada_service.openapi import schema
 
@@ -14,7 +13,6 @@ MCP_TOOLS = {
     "delete_port_forward": "delete_port_forward", "pending": "pending_changes", "discard": "discard_changes",
     "plan": "plan", "apply": "apply",
 }
-SECRET = re.compile(r"pass|psk|secret|private|token|credential|(^|_)key$", re.I)
 
 
 def operations():

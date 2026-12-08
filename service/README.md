@@ -106,6 +106,9 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
 - Mount the whole git repository of the inventory at the same path, read-write, and run the container as the repo
   owner (`--user uid:gid`).
 - Controller credentials come from the inventory (`00_controller.yml`) unless overridden in `controller:`.
+  The service does not render Jinja or decrypt ansible-vault: files encrypted as a whole are skipped, and
+  settings that are templates or `!vault` values must be set in `controller:`.
+- The audit log masks values of secret-named fields (password, psk, key, ...).
 - Bind to `127.0.0.1` (or a private Docker network). Tokens are the only authentication.
 
 ## Development

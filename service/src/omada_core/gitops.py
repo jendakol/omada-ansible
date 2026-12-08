@@ -38,8 +38,14 @@ class Git:
     def dirty(self, paths: list[Path]) -> list[Path]:
         if not paths:
             return []
-        out = self._run("status", "--porcelain", "--untracked-files=all", "--", *[self._rel(p) for p in paths])
-        changed = set(line[3:].strip() for line in out.splitlines())
+        out = self._run("status", "--porcelain", "-z", "--untracked-files=all", "--", *[self._rel(p) for p in paths])
+        changed = set()
+        fields = iter(out.split("\0"))
+        for entry in fields:
+            if entry:
+                changed.add(entry[3:])
+                if entry[0] in "RC":
+                    next(fields, None)  # rename/copy: the source path follows
         return [p for p in paths if self._rel(p) in changed]
 
     def diff(self, paths: list[Path]) -> str:
