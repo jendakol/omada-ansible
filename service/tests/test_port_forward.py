@@ -1,4 +1,4 @@
-"""Mapping/diff tests; must also pass on Python 3.8 (Ansible runner image)."""
+"""Mapping/diff tests."""
 import pytest
 from fakes import WAN1, WAN2, WAN_RESULT, live_rule
 

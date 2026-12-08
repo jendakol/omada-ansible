@@ -11,7 +11,7 @@ from ruamel.yaml.scalarstring import LiteralScalarString
 from .app import create_app
 from .config import Config
 
-TOP = ("openapi", "info", "paths", "components")
+TOP = ("openapi", "info", "servers", "paths", "components")
 
 
 def schema() -> dict:

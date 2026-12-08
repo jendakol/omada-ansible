@@ -6,7 +6,7 @@ import logging
 from typing import Any
 
 import anyio
-from fastapi import FastAPI, HTTPException, Request
+from fastapi import APIRouter, FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
@@ -26,6 +26,8 @@ MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applie
 Workflow: change rules with set_port_forward / delete_port_forward (this only edits YAML),
 review with pending_changes, then plan, show the plan to the user, and apply(plan_id).
 Apply pushes to the live router and commits the edited files to git; discard_changes reverts edits."""
+
+API_PREFIX = "/api/v1"
 
 ERRORS = [
     (ScopeError, 403), (NotFoundError, 404), (ConflictError, 409), (GuardError, 422),
@@ -154,6 +156,19 @@ def build_mcp(ops: Ops) -> MCPServer:
     return mcp
 
 
+def _finish_schema(schema: dict[str, Any]) -> None:
+    """Adjust the cached OpenAPI schema: security scheme, and the API prefix as the server URL."""
+    schema["components"]["securitySchemes"] = {
+        "bearer": {"type": "http", "scheme": "bearer", "description": "API token from the service configuration"}}
+    schema["servers"] = [{"url": API_PREFIX}]
+    paths = {}
+    for path, item in schema["paths"].items():
+        if not path.startswith(API_PREFIX + "/"):
+            item = {"servers": [{"url": "/"}], **item}
+        paths[path.removeprefix(API_PREFIX)] = item
+    schema["paths"] = paths
+
+
 def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> Any:
     conf = conf or cfg.load()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -170,7 +185,9 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
         async with mcp.session_manager.run():
             yield
 
-    app = FastAPI(title="omada-api", version=__version__, description=API_DESCRIPTION, lifespan=lifespan)
+    app = FastAPI(title="omada-api", version=__version__, description=API_DESCRIPTION, lifespan=lifespan,
+                  generate_unique_id_function=lambda route: route.name)
+    api = APIRouter(prefix=API_PREFIX)
     for exc, code in ERRORS:
         def handler(_: Request, e: Exception, code: int = code) -> JSONResponse:
             return JSONResponse({"detail": str(e).strip("'\"")}, status_code=code)
@@ -181,12 +198,12 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
         """Liveness; no token needed."""
         return {"status": "ok"}
 
-    @app.get("/api/v1/port-forwards", response_model=list[sch.PortForward],
+    @api.get("/port-forwards", response_model=list[sch.PortForward],
              **op("read", "Port forward rules as defined in the inventory."))
     def list_port_forwards() -> list[dict[str, Any]]:
         return ops.list_port_forwards()
 
-    @app.get("/api/v1/port-forwards/{name}", response_model=sch.PortForward,
+    @api.get("/port-forwards/{name}", response_model=sch.PortForward,
              **op("read", "One port forward rule from the inventory.", 404))
     def get_port_forward(name: str) -> dict[str, Any]:
         for r in ops.list_port_forwards():
@@ -194,42 +211,42 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
                 return r
         raise HTTPException(404, f"port forward {name!r} not found")
 
-    @app.patch("/api/v1/port-forwards/{name}", response_model=sch.EditResult,
+    @api.patch("/port-forwards/{name}", response_model=sch.EditResult,
                **op("edit", "Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, "
                             "`null` removes a field.", 422))
     def set_port_forward(name: str, fields: PortForwardFields) -> dict[str, Any]:
         return ops.set_port_forward(name, fields)
 
-    @app.delete("/api/v1/port-forwards/{name}", response_model=sch.EditResult,
+    @api.delete("/port-forwards/{name}", response_model=sch.EditResult,
                 **op("edit", "Remove a rule from the inventory; apply deletes it on the controller.", 404))
     def delete_port_forward(name: str) -> dict[str, Any]:
         return ops.delete_port_forward(name)
 
-    @app.get("/api/v1/pending", response_model=sch.Pending,
+    @api.get("/pending", response_model=sch.Pending,
              **op("read", "Uncommitted inventory edits as a git diff.", 500))
     def pending() -> dict[str, Any]:
         return ops.pending()
 
-    @app.post("/api/v1/discard", response_model=sch.Discarded,
+    @api.post("/discard", response_model=sch.Discarded,
               **op("edit", "Revert uncommitted inventory files edited through this service.", 500))
     def discard() -> dict[str, Any]:
         return ops.discard()
 
-    @app.post("/api/v1/plan", response_model=sch.Plan,
+    @api.post("/plan", response_model=sch.Plan,
               **op("read", "Compare the inventory with the live controller. Read-only; returns the changes and a "
                            "plan id for apply.", 422, 502))
     def plan() -> dict[str, Any]:
         return ops.plan()
 
-    @app.post("/api/v1/apply", response_model=sch.ApplyResult,
+    @api.post("/apply", response_model=sch.ApplyResult,
               **op("apply", "Apply a plan to the controller, then commit the edited inventory files (no push). "
                             "Refused when the inventory or the controller changed since the plan.",
                    404, 409, 422, 502))
     def apply(req: ApplyRequest) -> dict[str, Any]:
         return ops.apply(req.plan_id, req.message)
 
-    app.openapi()["components"]["securitySchemes"] = {
-        "bearer": {"type": "http", "scheme": "bearer", "description": "API token from the service configuration"}}
+    app.include_router(api)
+    _finish_schema(app.openapi())
     app.router.routes.extend(mcp_app.routes)
     return AuthMiddleware(app, conf)
 

@@ -11,14 +11,16 @@ info:
     (read, edit or apply). Secrets such as passwords are write-only: they are accepted but never returned.
   title: omada-api
   version: 0.1.0
+servers:
+- url: /api/v1
 paths:
-  /api/v1/apply:
+  /apply:
     post:
       description: |-
         Apply a plan to the controller, then commit the edited inventory files (no push). Refused when the inventory or the controller changed since the plan.
 
         Required scope: `apply`.
-      operationId: apply_api_v1_apply_post
+      operationId: apply
       requestBody:
         content:
           application/json:
@@ -72,13 +74,13 @@ paths:
       - bearer: []
       summary: Apply
       x-required-scope: apply
-  /api/v1/discard:
+  /discard:
     post:
       description: |-
         Revert uncommitted inventory files edited through this service.
 
         Required scope: `edit`.
-      operationId: discard_api_v1_discard_post
+      operationId: discard
       responses:
         '200':
           content:
@@ -108,13 +110,27 @@ paths:
       - bearer: []
       summary: Discard
       x-required-scope: edit
-  /api/v1/pending:
+  /health:
+    get:
+      description: Liveness; no token needed.
+      operationId: health
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Health'
+          description: Successful Response
+      summary: Health
+    servers:
+    - url: /
+  /pending:
     get:
       description: |-
         Uncommitted inventory edits as a git diff.
 
         Required scope: `read`.
-      operationId: pending_api_v1_pending_get
+      operationId: pending
       responses:
         '200':
           content:
@@ -144,13 +160,13 @@ paths:
       - bearer: []
       summary: Pending
       x-required-scope: read
-  /api/v1/plan:
+  /plan:
     post:
       description: |-
         Compare the inventory with the live controller. Read-only; returns the changes and a plan id for apply.
 
         Required scope: `read`.
-      operationId: plan_api_v1_plan_post
+      operationId: plan
       responses:
         '200':
           content:
@@ -186,13 +202,13 @@ paths:
       - bearer: []
       summary: Plan
       x-required-scope: read
-  /api/v1/port-forwards:
+  /port-forwards:
     get:
       description: |-
         Port forward rules as defined in the inventory.
 
         Required scope: `read`.
-      operationId: list_port_forwards_api_v1_port_forwards_get
+      operationId: list_port_forwards
       responses:
         '200':
           content:
@@ -200,7 +216,7 @@ paths:
               schema:
                 items:
                   $ref: '#/components/schemas/PortForward'
-                title: Response List Port Forwards Api V1 Port Forwards Get
+                title: Response List Port Forwards
                 type: array
           description: Successful Response
         '401':
@@ -219,13 +235,13 @@ paths:
       - bearer: []
       summary: List Port Forwards
       x-required-scope: read
-  /api/v1/port-forwards/{name}:
+  /port-forwards/{name}:
     delete:
       description: |-
         Remove a rule from the inventory; apply deletes it on the controller.
 
         Required scope: `edit`.
-      operationId: delete_port_forward_api_v1_port_forwards__name__delete
+      operationId: delete_port_forward
       parameters:
       - in: path
         name: name
@@ -273,7 +289,7 @@ paths:
         One port forward rule from the inventory.
 
         Required scope: `read`.
-      operationId: get_port_forward_api_v1_port_forwards__name__get
+      operationId: get_port_forward
       parameters:
       - in: path
         name: name
@@ -321,7 +337,7 @@ paths:
         Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, `null` removes a field.
 
         Required scope: `edit`.
-      operationId: set_port_forward_api_v1_port_forwards__name__patch
+      operationId: set_port_forward
       parameters:
       - in: path
         name: name
@@ -364,18 +380,6 @@ paths:
       - bearer: []
       summary: Set Port Forward
       x-required-scope: edit
-  /health:
-    get:
-      description: Liveness; no token needed.
-      operationId: health_health_get
-      responses:
-        '200':
-          content:
-            application/json:
-              schema:
-                $ref: '#/components/schemas/Health'
-          description: Successful Response
-      summary: Health
 components:
   schemas:
     ApplyRequest:

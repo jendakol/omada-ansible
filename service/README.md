@@ -50,6 +50,8 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | POST | `/api/v1/plan` | read | |
 | POST | `/api/v1/apply` | apply | `{"plan_id": "...", "message": "optional commit message"}` |
 
+Paths in the schema are relative to its server URL `/api/v1` (`/health` is at the root).
+
 OpenAPI: [`openapi.yaml`](openapi.yaml) (the same schema is served as JSON at `/openapi.json`, with Swagger UI at `/docs`;
 neither needs a token). It lists the required scope of each operation (`x-required-scope`) and the error responses.
 Secrets such as passwords are write-only: request models mark them `writeOnly`, responses never include them.

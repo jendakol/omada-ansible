@@ -113,3 +113,15 @@ def test_responses_keep_engine_keys(client):
     assert [c["action"] for c in plan["changes"]] == ["create"] and "payload" in plan["changes"][0]
     done = client.post("/api/v1/apply", headers=ADMIN, json={"plan_id": plan["id"]}).json()
     assert done["git"]["committed"] is True and done["applied"] == plan["changes"]
+
+
+def test_openapi_paths_resolve_to_routes(client):
+    """The API prefix lives in `servers`; server URL + path must still reach each operation."""
+    schema = client.get("/openapi.json").json()
+    assert schema["servers"] == [{"url": "/api/v1"}]
+    for path, item in schema["paths"].items():
+        base = item.get("servers", schema["servers"])[0]["url"].rstrip("/")
+        assert not path.startswith("/api/")
+        for method in set(item) - {"servers"}:
+            r = client.request(method.upper(), base + path.replace("{name}", "web"))
+            assert r.status_code == (200 if path == "/health" else 401), (method, base + path)
