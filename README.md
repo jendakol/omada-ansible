@@ -27,7 +27,7 @@ including:
 [`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
 `omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
 change against the live controller and applies it in about a second, committing the edited YAML to git.
-Currently covers port forwarding.
+Currently covers port forwarding. The REST API is described in [service/openapi.yaml](service/openapi.yaml).
 
 ### What is missing
 
@@ -624,11 +624,15 @@ omada-ansible/
 │   ├── controller.schema.json
 │   ├── networks.schema.json
 │   └── ... (validation schemas)
+├── service/                      # omada_core library + omada-api (REST/MCP), openapi.yaml
+├── runner/                       # Docker image Ansible runs in
 ├── scripts/
 │   ├── init-config.sh           # Bootstrap new config
 │   └── validate-config.sh       # Validate before apply
 └── tests/                        # Test suite
     ├── README.md
+    ├── check.sh                 # offline checks
+    ├── e2e.sh                   # end-to-end tests (e2e/)
     ├── run-all-tests.sh
     └── playbooks/
 ```
@@ -672,64 +676,34 @@ This playbook uses the local Omada Controller API (not the cloud API). Common en
 - Networks: `/{omadacId}/api/v2/sites/{siteId}/setting/lan/networks`
 - WLANs: `/{omadacId}/api/v2/sites/{siteId}/setting/wlans`
 - Firewall ACLs: `/{omadacId}/api/v2/sites/{siteId}/setting/firewall/acls`
-- Port Forwarding: `/{omadacId}/api/v2/sites/{siteId}/setting/firewall/nat/portForwarding`
-- WireGuard: `/{omadacId}/api/v2/sites/{siteId}/setting/vpn/wireguard`
-- mDNS: `/{omadacId}/api/v2/sites/{siteId}/setting/services/mdns`
+- DHCP reservations: `/{omadacId}/api/v2/sites/{siteId}/setting/service/dhcp`
+- PPSK profiles: `/{omadacId}/api/v2/sites/{siteId}/setting/profiles/ppsk`
+- IP groups: `/{omadacId}/api/v2/sites/{siteId}/setting/profiles/groups`
+- Port Forwarding: `/{omadacId}/api/v2/sites/{siteId}/setting/transmission/portForwardings`
+- WireGuard: `/{omadacId}/api/v2/sites/{siteId}/setting/wireguard` (peers: `.../setting/wireguard/peer`)
+- mDNS: `/{omadacId}/api/v2/sites/{siteId}/setting/service/mdns`
+
+Requests and payloads in detail: [API_REFERENCE.md](API_REFERENCE.md).
 
 ## Testing
 
-This project includes a comprehensive test suite that validates all playbook functionality against a production Omada
-controller using an isolated test site.
-
-Offline checks (syntax-check and service unit tests, Docker only, no controller needed) run before every commit:
+Everything runs in Docker. See [tests/README.md](tests/README.md) for details.
 
 ```bash
-./tests/check.sh
+./tests/check.sh               # offline: Ansible syntax-check + service unit tests (before every commit)
+./tests/e2e.sh                 # omada-api end-to-end against a throwaway controller in Docker (~2 min)
+./tests/e2e.sh --ansible       # plus all playbook tests against the same controller (~11 min)
+./tests/e2e.sh --vault         # against your own controller; touches only the site Test-Automation
 ```
 
-### Enhanced Test Suite ✅
-
-**Status**: All tests passing with full lifecycle coverage
-
-Tests now validate the complete lifecycle:
-
-- **CREATE**: Initial resource creation
-- **UPDATE**: Configuration modifications
-- **IDEMPOTENCY**: Verify no changes on re-run
-
-Each test is fully standalone and includes all required dependencies.
+The playbook tests (`tests/playbooks/test_*.yml`) cover create, update and idempotency of every role, cleanup and a
+full integration run. One test against your own controller:
 
 ```bash
-# Run all enhanced tests (02-08) in order
-./tests/run-all-tests.sh
-
-# Run tests in random order (validates independence)
-./tests/run-all-tests.sh --random
-
-# Run tests in random order 3 times (thorough validation)
-./tests/run-all-tests.sh --random --iterations 3
-
-# Run individual test
 echo "yes" | ./tests/cleanup-test-site.sh
 ./tests/setup-test-site.sh
-./tests/run-test.sh 06  # Firewall rules
+./tests/run-test.sh security_firewall
 ```
-
-### Test Coverage
-
-| Test   | Feature           | Lifecycle Phases          | Status |
-|--------|-------------------|---------------------------|--------|
-| **02** | VLANs             | CREATE/UPDATE/IDEMPOTENCY | ✅ PASS |
-| **03** | DHCP Reservations | CREATE/UPDATE/IDEMPOTENCY | ✅ PASS |
-| **04** | WiFi SSIDs        | CREATE/UPDATE/IDEMPOTENCY | ✅ PASS |
-| **05** | IP Groups         | CREATE/UPDATE/IDEMPOTENCY | ✅ PASS |
-| **06** | Firewall Rules    | CREATE/UPDATE/IDEMPOTENCY | ✅ PASS |
-| **07** | mDNS Forwarding   | CREATE/IDEMPOTENCY        | ✅ PASS |
-| **08** | Port Forwarding   | CREATE/UPDATE/IDEMPOTENCY | ✅ PASS |
-
-**Full suite**: ~15-20 minutes | **Individual tests**: 1.5-3 minutes
-
-See [tests/README.md](tests/README.md) for detailed testing documentation.
 
 ## Contributing
 

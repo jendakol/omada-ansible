@@ -90,16 +90,16 @@ def test_mcp(client):
 
 
 def test_openapi_schema_is_published():
-    """service/openapi.json must match the code; regenerate with UPDATE_OPENAPI=1 pytest."""
+    """service/openapi.yaml must match the code; regenerate with UPDATE_OPENAPI=1 pytest."""
     import os
     from pathlib import Path
 
     from omada_service.openapi import render
 
-    path = Path(__file__).parent.parent / "openapi.json"
+    path = Path(__file__).parent.parent / "openapi.yaml"
     if os.environ.get("UPDATE_OPENAPI"):
         path.write_text(render())
-    assert path.exists() and path.read_text() == render(), "service/openapi.json is stale"
+    assert path.exists() and path.read_text() == render(), "service/openapi.yaml is stale"
 
 
 def test_responses_keep_engine_keys(client):

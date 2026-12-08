@@ -1,4 +1,4 @@
-"""Response models of the REST API; they define the published OpenAPI schema (service/openapi.json).
+"""Response models of the REST API; they define the published OpenAPI schema (service/openapi.yaml).
 Secret fields (passwords, keys) must be write-only: only in request models, marked with WRITE_ONLY."""
 
 from typing import Any, Literal
