@@ -50,6 +50,12 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | POST | `/api/v1/plan` | read | |
 | POST | `/api/v1/apply` | apply | `{"plan_id": "...", "message": "optional commit message"}` |
 
+OpenAPI: [`openapi.json`](openapi.json) (the same schema is served at `/openapi.json`, with Swagger UI at `/docs`;
+neither needs a token). It lists the required scope of each operation (`x-required-scope`) and the error responses.
+Secrets such as passwords are write-only: request models mark them `writeOnly`, responses never include them.
+After changing the API, regenerate the file: `UPDATE_OPENAPI=1 pytest tests/test_service.py` (the unit tests fail
+while it is stale).
+
 Errors: 401 no or invalid token, 403 missing scope, 404 unknown rule or plan, 409 stale plan, 422 invalid rule or guard,
 502 controller error.
 

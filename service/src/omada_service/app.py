@@ -10,14 +10,16 @@ from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from omada_core.changes import InventoryError
 from omada_core.client import OmadaError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git, GitError
 
+from . import __version__
 from . import config as cfg
+from . import schemas as sch
 from .ops import Ops, PortForwardFields, ScopeError, current_token
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
@@ -31,9 +33,35 @@ ERRORS = [
 ]
 
 
+API_DESCRIPTION = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
+
+Workflow: edit resources (YAML only) → `GET /pending` (git diff) → `POST /plan` → review → `POST /apply` with the
+plan id (pushes to the controller, then commits the edited files; never pushes to a git remote).
+`POST /discard` reverts edits that were not applied.
+
+Every `/api` request needs `Authorization: Bearer <token>`; each operation names the token scope it needs
+(read, edit or apply). Secrets such as passwords are write-only: they are accepted but never returned."""
+
+ERROR_TEXT = {
+    401: "Missing or invalid token", 403: "The token lacks the required scope", 404: "Unknown object or plan",
+    409: "Stale plan: the inventory or the controller changed since it was made", 422: "Invalid input or guard violation",
+    500: "Git error", 502: "Controller error",
+}
+
+
+def op(scope: str, text: str, *errors: int) -> dict[str, Any]:
+    """Route options: scope and error responses in the OpenAPI schema; responses keep only keys that are set."""
+    return {
+        "description": f"{text}\n\nRequired scope: `{scope}`.",
+        "responses": {c: {"model": sch.Error, "description": ERROR_TEXT[c]} for c in (401, 403, *errors)},
+        "openapi_extra": {"security": [{"bearer": []}], "x-required-scope": scope},
+        "response_model_exclude_unset": True,
+    }
+
+
 class ApplyRequest(BaseModel):
-    plan_id: str
-    message: str | None = None
+    plan_id: str = Field(description="id of a plan from POST /plan")
+    message: str | None = Field(None, description="Commit message; generated when omitted")
 
 
 class AuthMiddleware:
@@ -142,51 +170,66 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
         async with mcp.session_manager.run():
             yield
 
-    app = FastAPI(title="omada-api", lifespan=lifespan)
+    app = FastAPI(title="omada-api", version=__version__, description=API_DESCRIPTION, lifespan=lifespan)
     for exc, code in ERRORS:
         def handler(_: Request, e: Exception, code: int = code) -> JSONResponse:
             return JSONResponse({"detail": str(e).strip("'\"")}, status_code=code)
         app.add_exception_handler(exc, handler)
 
-    @app.get("/health")
+    @app.get("/health", response_model=sch.Health)
     def health() -> dict[str, str]:
+        """Liveness; no token needed."""
         return {"status": "ok"}
 
-    @app.get("/api/v1/port-forwards")
+    @app.get("/api/v1/port-forwards", response_model=list[sch.PortForward],
+             **op("read", "Port forward rules as defined in the inventory."))
     def list_port_forwards() -> list[dict[str, Any]]:
         return ops.list_port_forwards()
 
-    @app.get("/api/v1/port-forwards/{name}")
+    @app.get("/api/v1/port-forwards/{name}", response_model=sch.PortForward,
+             **op("read", "One port forward rule from the inventory.", 404))
     def get_port_forward(name: str) -> dict[str, Any]:
         for r in ops.list_port_forwards():
             if r.get("name") == name:
                 return r
         raise HTTPException(404, f"port forward {name!r} not found")
 
-    @app.patch("/api/v1/port-forwards/{name}")
+    @app.patch("/api/v1/port-forwards/{name}", response_model=sch.EditResult,
+               **op("edit", "Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, "
+                            "`null` removes a field.", 422))
     def set_port_forward(name: str, fields: PortForwardFields) -> dict[str, Any]:
         return ops.set_port_forward(name, fields)
 
-    @app.delete("/api/v1/port-forwards/{name}")
+    @app.delete("/api/v1/port-forwards/{name}", response_model=sch.EditResult,
+                **op("edit", "Remove a rule from the inventory; apply deletes it on the controller.", 404))
     def delete_port_forward(name: str) -> dict[str, Any]:
         return ops.delete_port_forward(name)
 
-    @app.get("/api/v1/pending")
+    @app.get("/api/v1/pending", response_model=sch.Pending,
+             **op("read", "Uncommitted inventory edits as a git diff.", 500))
     def pending() -> dict[str, Any]:
         return ops.pending()
 
-    @app.post("/api/v1/discard")
+    @app.post("/api/v1/discard", response_model=sch.Discarded,
+              **op("edit", "Revert uncommitted inventory files edited through this service.", 500))
     def discard() -> dict[str, Any]:
         return ops.discard()
 
-    @app.post("/api/v1/plan")
+    @app.post("/api/v1/plan", response_model=sch.Plan,
+              **op("read", "Compare the inventory with the live controller. Read-only; returns the changes and a "
+                           "plan id for apply.", 422, 502))
     def plan() -> dict[str, Any]:
         return ops.plan()
 
-    @app.post("/api/v1/apply")
+    @app.post("/api/v1/apply", response_model=sch.ApplyResult,
+              **op("apply", "Apply a plan to the controller, then commit the edited inventory files (no push). "
+                            "Refused when the inventory or the controller changed since the plan.",
+                   404, 409, 422, 502))
     def apply(req: ApplyRequest) -> dict[str, Any]:
         return ops.apply(req.plan_id, req.message)
 
+    app.openapi()["components"]["securitySchemes"] = {
+        "bearer": {"type": "http", "scheme": "bearer", "description": "API token from the service configuration"}}
     app.router.routes.extend(mcp_app.routes)
     return AuthMiddleware(app, conf)
 

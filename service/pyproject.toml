@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "omada-api"
-version = "0.1.0"
+dynamic = ["version"]
 description = "Fast Omada controller sync (omada_core) and REST/MCP service over a YAML inventory"
 requires-python = ">=3.13"
 license = { text = "MIT" }
@@ -28,3 +28,6 @@ where = ["src"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["src"]
+
+[tool.setuptools.dynamic]
+version = { attr = "omada_service.__version__" }

@@ -36,6 +36,7 @@ VIEWER = {"Authorization": "Bearer viewer-token"}
 
 def test_auth(client):
     assert client.get("/health").status_code == 200
+    assert client.get("/openapi.json").status_code == 200 and client.get("/docs").status_code == 200
     assert client.get("/api/v1/port-forwards").status_code == 401
     assert client.get("/api/v1/port-forwards", headers={"Authorization": "Bearer nope"}).status_code == 401
     assert client.get("/api/v1/port-forwards", headers=VIEWER).status_code == 200
@@ -86,3 +87,29 @@ def test_mcp(client):
     plan = mcp_call(client, "tools/call", {"name": "plan", "arguments": {}}).json()["result"]
     changes = json.loads(plan["content"][0]["text"])["changes"]
     assert [(c["action"], c["name"]) for c in changes] == [("update", "web")]
+
+
+def test_openapi_schema_is_published():
+    """service/openapi.json must match the code; regenerate with UPDATE_OPENAPI=1 pytest."""
+    import os
+    from pathlib import Path
+
+    from omada_service.openapi import render
+
+    path = Path(__file__).parent.parent / "openapi.json"
+    if os.environ.get("UPDATE_OPENAPI"):
+        path.write_text(render())
+    assert path.exists() and path.read_text() == render(), "service/openapi.json is stale"
+
+
+def test_responses_keep_engine_keys(client):
+    """Response models must not drop keys or add nulls."""
+    rules = client.get("/api/v1/port-forwards", headers=ADMIN).json()
+    assert rules and all(None not in r.values() for r in rules)
+    r = client.patch("/api/v1/port-forwards/new", headers=ADMIN, json={
+        "external_port": 80, "forward_port": "8080", "forward_ip": "192.168.1.5"}).json()
+    assert r["action"] == "created" and r["rule"]["external_port"] == "80" and "name" not in r
+    plan = client.post("/api/v1/plan", headers=ADMIN).json()
+    assert [c["action"] for c in plan["changes"]] == ["create"] and "payload" in plan["changes"][0]
+    done = client.post("/api/v1/apply", headers=ADMIN, json={"plan_id": plan["id"]}).json()
+    assert done["git"]["committed"] is True and done["applied"] == plan["changes"]
