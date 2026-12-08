@@ -17,7 +17,7 @@ VAULT = "$ANSIBLE_VAULT;1.1;AES256\n61626364\n"
 def test_encrypted_vault_file_is_skipped(repo):
     (repo["inv"] / "group_vars/all/vault.yml").write_text(VAULT)
     e = engine(repo, in_sync())
-    assert [r["name"] for r in e.list_port_forwards()] == ["web", "ssh"]
+    assert [r["name"] for r in e.list_items("port_forward_rules")] == ["web", "ssh"]
     assert e.plan()["changes"] == []
 
 

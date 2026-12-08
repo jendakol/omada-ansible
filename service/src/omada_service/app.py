@@ -13,11 +13,11 @@ from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 from pydantic import BaseModel, Field
 
-from omada_core.changes import InventoryError
 from omada_core.client import OmadaError
+from omada_core.changes import ApplyError, InventoryError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git, GitError
-from omada_core.port_forward import ApplyError
+from omada_core.port_forward import INVENTORY_KEY as PF
 
 from . import __version__
 from . import config as cfg
@@ -109,7 +109,7 @@ def build_mcp(ops: Ops) -> MCPServer:
     @mcp.tool()
     async def list_port_forwards() -> list[dict[str, Any]]:
         """List NAT port forwarding rules as defined in the inventory (YAML)."""
-        return await run(ops.list_port_forwards)
+        return await run(ops.list_items, "list_port_forwards", PF)
 
     @mcp.tool()
     async def set_port_forward(name: str, enabled: bool | None = None, external_port: str | None = None,
@@ -132,12 +132,12 @@ def build_mcp(ops: Ops) -> MCPServer:
             raise ToolError(f"unknown field(s) in remove: {', '.join(unknown)}")
         for k in remove or []:
             given[k] = None
-        return await run(ops.set_port_forward, name, PortForwardFields(**given))
+        return await run(ops.upsert, "set_port_forward", PF, name, PortForwardFields(**given))
 
     @mcp.tool()
     async def delete_port_forward(name: str) -> dict[str, Any]:
         """Remove a port forwarding rule from the inventory (YAML only; apply deletes it on the controller)."""
-        return await run(ops.delete_port_forward, name)
+        return await run(ops.delete, "delete_port_forward", PF, name)
 
     @mcp.tool()
     async def pending_changes() -> dict[str, Any]:
@@ -213,12 +213,12 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
     @api.get("/port-forwards", response_model=list[sch.PortForward],
              **op("read", "Port forward rules as defined in the inventory."))
     def list_port_forwards() -> list[dict[str, Any]]:
-        return ops.list_port_forwards()
+        return ops.list_items("list_port_forwards", PF)
 
     @api.get("/port-forwards/{name:path}", response_model=sch.PortForward,
              **op("read", "One port forward rule from the inventory.", 404))
     def get_port_forward(name: str) -> dict[str, Any]:
-        for r in ops.list_port_forwards():
+        for r in ops.list_items("get_port_forward", PF):
             if r.get("name") == name:
                 return r
         raise HTTPException(404, f"port forward {name!r} not found")
@@ -227,12 +227,12 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
                **op("edit", "Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, "
                             "`null` removes a field.", 422))
     def set_port_forward(name: str, fields: PortForwardFields) -> dict[str, Any]:
-        return ops.set_port_forward(name, fields)
+        return ops.upsert("set_port_forward", PF, name, fields)
 
     @api.delete("/port-forwards/{name:path}", response_model=sch.EditResult,
                 **op("edit", "Remove a rule from the inventory; apply deletes it on the controller.", 404))
     def delete_port_forward(name: str) -> dict[str, Any]:
-        return ops.delete_port_forward(name)
+        return ops.delete("delete_port_forward", PF, name)
 
     @api.get("/pending", response_model=sch.Pending,
              **op("read", "Uncommitted inventory edits as a git diff.", 500))

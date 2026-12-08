@@ -114,8 +114,17 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
 ## Development
 
 End-to-end tests against a real controller (throwaway one in Docker): `./tests/e2e.sh`, see
-[`tests/README.md`](../tests/README.md#end-to-end-tests-of-omada-api). A new resource type adds an entry to
-`tests/e2e/resources.py`.
+[`tests/README.md`](../tests/README.md#end-to-end-tests-of-omada-api).
+
+Adding a resource type (see `omada_core/resource.py`):
+
+- a `Resource` (check, plan, apply; `reads` lists the inventory keys it depends on) in `engine.RESOURCES`, in
+  dependency order; plan and apply cover all resources at once, and one apply failure reports what every earlier
+  resource already applied;
+- each inventory list the service edits as a `Collection` in `engine.COLLECTIONS`; an edit re-validates every
+  resource that reads that list (deleting a device a port forward uses is refused);
+- thin REST handlers and MCP tools in `app.py` calling `Ops`, a request model in `ops.py`, response models in
+  `schemas.py`, and an entry in `tests/e2e/resources.py`.
 
 ```bash
 cd service

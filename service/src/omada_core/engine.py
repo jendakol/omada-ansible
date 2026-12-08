@@ -12,16 +12,19 @@ from typing import Any
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 
 from . import port_forward as pf
-from .changes import InventoryError
+from .changes import ApplyError, InventoryError
 from .client import OmadaClient
 from .gitops import Git, GitError
 from .inventory import Inventory, controller_settings, plain
+from .resource import Collection, Resource
 
 PLAN_TTL = 15 * 60
-PF_FILE = "nat_port_forward.yml"
 STATE_FILE = "omada-api-state.json"  # in the git dir
-# Keys whose files decide the port_forward desired state (plan/apply lock on their content).
-PF_KEYS = [pf.INVENTORY_KEY, "devices", "omada_auto_cleanup"]
+CLEANUP_KEY = "omada_auto_cleanup"
+# Planned and applied in this order (dependencies first).
+RESOURCES: list[Resource] = [pf.PortForwards()]
+# Inventory lists the service edits.
+COLLECTIONS: dict[str, Collection] = {c.key: c for c in (pf.COLLECTION,)}
 
 
 class ConflictError(RuntimeError):
@@ -36,11 +39,11 @@ class NotFoundError(KeyError):
     pass
 
 
-def _styled(key: str, value: Any, old: Any) -> Any:
+def _styled(coll: Collection, key: str, value: Any, old: Any) -> Any:
     """Keep the quoting style of the replaced value; new strings are double-quoted (inventory style)."""
     if isinstance(value, list):
-        return [_styled(key, v, None) for v in value]
-    if not isinstance(value, str) or key == "protocol":
+        return [_styled(coll, key, v, None) for v in value]
+    if not isinstance(value, str) or key in coll.unquoted:
         return value
     if isinstance(old, ScalarString):
         return type(old)(value)
@@ -87,15 +90,15 @@ class Engine:
             self.touched = {p: c for p, c in self.touched.items() if p in dirty}
             self._save_touched()
 
-    def _edit(self, key: str, fallback_file: str, fn: Callable[[list[Any]], None]) -> Path:
+    def _edit(self, coll: Collection, fn: Callable[[list[Any]], None]) -> Path:
         self._prune_touched()
-        path = self.inv.file_for(key, fallback_file).resolve()
+        path = self.inv.file_for(coll.key, coll.file).resolve()
         known = path in self.touched
         if not known:
             self.touched[path] = not path.exists()
             self._save_touched()  # before the write, so a crash cannot lose track of it
         try:
-            self.inv.edit_list(key, fallback_file, fn)
+            self.inv.edit_list(coll.key, coll.file, fn)
         except Exception:
             if not known:
                 del self.touched[path]
@@ -105,13 +108,27 @@ class Engine:
 
     # -- read ----------------------------------------------------------------
 
-    def _pf_allowed(self) -> list[Any] | None:
-        return (self.guards.get("port_forward") or {}).get("allowed_external_ports")
+    @staticmethod
+    def _keys() -> list[str]:
+        """Inventory keys that decide the desired state (plan/apply lock on their files)."""
+        return sorted({k for r in RESOURCES for k in r.reads} | {CLEANUP_KEY})
 
-    def list_port_forwards(self) -> list[dict[str, Any]]:
+    def _view(self, **override: Any) -> dict[str, Any]:
+        view = {k: plain(self.inv.get(k)) for k in self._keys()}
+        view.update(override)
+        return view
+
+    @staticmethod
+    def _collection(key: str) -> Collection:
+        if key not in COLLECTIONS:
+            raise NotFoundError(f"unknown collection {key!r}")
+        return COLLECTIONS[key]
+
+    def list_items(self, key: str) -> list[dict[str, Any]]:
+        self._collection(key)
         with self.lock:
             self.inv.reload()
-            return plain(self.inv.get(pf.INVENTORY_KEY) or [])
+            return plain(self.inv.get(key) or [])
 
     def pending(self) -> dict[str, Any]:
         """Uncommitted inventory changes (git diff of the managed files)."""
@@ -121,36 +138,39 @@ class Engine:
                     "diff": self.git.diff(files) if self.git else ""}
 
     def _managed_files(self) -> list[Path]:
-        return sorted(set(self.inv.file_for(k, PF_FILE).resolve() for k in PF_KEYS) | set(self.touched))
+        files = {self.inv.owner[k].resolve() for k in self._keys() if k in self.inv.owner}
+        files |= {self.inv.file_for(c.key, c.file).resolve() for c in COLLECTIONS.values()}
+        return sorted(files | set(self.touched))
 
     # -- edit ----------------------------------------------------------------
 
-    def _check_rules(self, rules: list[dict[str, Any]]) -> None:
-        desired = pf.validate_rules(rules, plain(self.inv.get("devices")))
-        bad = pf.guard_violations(desired, self._pf_allowed())
-        if bad:
+    def _check(self, key: str, items: list[dict[str, Any]], guards: bool = True) -> None:
+        """Validate every resource that reads `key` as if it held `items`."""
+        view = self._view(**{key: items})
+        bad = [v for r in RESOURCES if key in r.reads for v in r.check(view, self.guards)]
+        if bad and guards:
             raise GuardError("; ".join(bad))
 
-    def upsert_port_forward(self, name: str, fields: dict[str, Any]) -> dict[str, Any]:
-        """Create or patch a rule; a field set to None is removed."""
+    def upsert(self, key: str, name: str, fields: dict[str, Any]) -> dict[str, Any]:
+        """Create or patch an object; a field set to None is removed."""
+        coll = self._collection(key)
         if not name:
             raise InventoryError("name is required")
         fields = dict(fields)
         fields.pop("name", None)
         with self.lock:
             self.inv.reload()
-            rules = plain(self.inv.get(pf.INVENTORY_KEY) or [])
-            existing = next((r for r in rules if r.get("name") == name), None)
-            merged = dict(existing or {"name": name, "enabled": True, "protocol": "tcp"})
+            items = plain(self.inv.get(key) or [])
+            existing = next((r for r in items if r.get("name") == name), None)
+            merged = dict(existing or {"name": name, **coll.defaults})
             for k, v in fields.items():
                 if v is None:
                     merged.pop(k, None)
                 else:
                     merged[k] = v
-                    if k in pf.EXCLUSIVE:
-                        merged.pop(pf.EXCLUSIVE[k], None)
-            self._check_rules([merged if r.get("name") == name else r for r in rules]
-                              + ([] if existing else [merged]))
+                    if k in coll.exclusive:
+                        merged.pop(coll.exclusive[k], None)
+            self._check(key, [merged if r.get("name") == name else r for r in items] + ([] if existing else [merged]))
 
             def mutate(seq: list[Any]) -> None:
                 for item in seq:
@@ -160,20 +180,24 @@ class Engine:
                                 del item[k]
                         for k, v in merged.items():
                             if k not in item or plain(item[k]) != v:
-                                item[k] = _styled(k, v, item.get(k))
+                                item[k] = _styled(coll, k, v, item.get(k))
                         return
-                order = {k: i for i, k in enumerate(pf.RULE_KEYS)}
-                seq.append({k: _styled(k, merged[k], None) for k in sorted(merged, key=lambda k: order.get(k, 99))})
+                order = {k: i for i, k in enumerate(coll.keys)}
+                seq.append({k: _styled(coll, k, merged[k], None)
+                            for k in sorted(merged, key=lambda k: order.get(k, len(order)))})
 
-            path = self._edit(pf.INVENTORY_KEY, PF_FILE, mutate)
+            path = self._edit(coll, mutate)
             return {"action": "updated" if existing else "created", "file": path.name, "rule": merged}
 
-    def delete_port_forward(self, name: str) -> dict[str, Any]:
+    def delete(self, key: str, name: str) -> dict[str, Any]:
+        coll = self._collection(key)
         with self.lock:
             self.inv.reload()
-            rules = plain(self.inv.get(pf.INVENTORY_KEY) or [])
-            if not any(r.get("name") == name for r in rules):
+            items = plain(self.inv.get(key) or [])
+            if not any(r.get("name") == name for r in items):
                 raise NotFoundError(name)
+            # a removal cannot break a guard, but can leave a dangling reference (e.g. to a device)
+            self._check(key, [r for r in items if r.get("name") != name], guards=False)
 
             def mutate(seq: list[Any]) -> None:
                 for i, item in enumerate(seq):
@@ -181,7 +205,7 @@ class Engine:
                         del seq[i]
                         return
 
-            path = self._edit(pf.INVENTORY_KEY, PF_FILE, mutate)
+            path = self._edit(coll, mutate)
             return {"action": "deleted", "file": path.name, "name": name}
 
     def discard(self) -> dict[str, Any]:
@@ -198,17 +222,20 @@ class Engine:
     # -- plan / apply --------------------------------------------------------
 
     def _compute(self, client: OmadaClient) -> dict[str, Any]:
-        state = pf.fetch(client)
-        desired = pf.desired_state(plain(self.inv.get(pf.INVENTORY_KEY)), plain(self.inv.get("devices")),
-                                   state["wan"])
-        changes = pf.diff(desired, state["live"], bool(self.inv.get("omada_auto_cleanup", False)))
-        return {"changes": changes, "violations": pf.guard_violations(desired, self._pf_allowed())}
+        view = self._view()
+        cleanup = bool(view[CLEANUP_KEY])
+        changes, violations = [], []
+        for r in RESOURCES:
+            c, v = r.plan(client, view, self.guards, cleanup)
+            changes += c
+            violations += v
+        return {"changes": changes, "violations": violations}
 
     def plan(self) -> dict[str, Any]:
         with self.lock:
             self.inv.reload()
             settings = controller_settings(self.inv, self.controller_overrides)
-            digest = self.inv.digest(PF_KEYS)
+            digest = self.inv.digest(self._keys())
             with self.client_factory(settings) as client:
                 result = self._compute(client)
             now = time.time()
@@ -217,7 +244,7 @@ class Engine:
                 "id": uuid.uuid4().hex[:12],
                 "created": now,
                 "digest": digest,
-                "resources": [pf.RESOURCE],
+                "resources": [r.name for r in RESOURCES],
                 "changes": [c.to_dict() for c in result["changes"]],
                 "violations": result["violations"],
                 "pending_files": self.pending()["files"],
@@ -233,7 +260,7 @@ class Engine:
             if plan["violations"]:
                 raise GuardError("; ".join(plan["violations"]))
             self.inv.reload()
-            if self.inv.digest(PF_KEYS) != plan["digest"]:
+            if self.inv.digest(self._keys()) != plan["digest"]:
                 raise ConflictError("inventory changed since the plan was made; plan again")
             settings = controller_settings(self.inv, self.controller_overrides)
             started = time.time()
@@ -241,11 +268,16 @@ class Engine:
                 fresh = self._compute(client)
                 if [c.to_dict() for c in fresh["changes"]] != plan["changes"]:
                     raise ConflictError("controller state changed since the plan was made; plan again")
-                try:
-                    applied = pf.apply(client, fresh["changes"])
-                except pf.ApplyError:
-                    del self.plans[plan_id]  # the controller changed; nothing is committed
-                    raise
+                applied: list[dict[str, Any]] = []
+                for r in RESOURCES:
+                    mine = [c for c in fresh["changes"] if c.resource == r.name]
+                    if not mine:
+                        continue
+                    try:
+                        applied += r.apply(client, mine)
+                    except ApplyError as e:
+                        del self.plans[plan_id]  # the controller changed; nothing is committed
+                        raise ApplyError(e.cause, applied + e.applied, e.failed) from e
             del self.plans[plan_id]
             result = {"plan_id": plan_id, "applied": applied, "duration_s": round(time.time() - started, 3)}
             result["git"] = self._commit(applied, message)
@@ -272,6 +304,8 @@ class Engine:
     @staticmethod
     def _message(applied: list[dict[str, Any]]) -> str:
         if not applied:
-            return "omada: update port forwarding inventory"
-        parts = [f"{c['action']} {c['name']}" for c in applied]
-        return "omada: port_forward " + ", ".join(parts)
+            return "omada: update inventory"
+        by_res: dict[str, list[str]] = {}
+        for c in applied:
+            by_res.setdefault(c["resource"], []).append(f"{c['action']} {c['name']}")
+        return "omada: " + "; ".join(f"{r} {', '.join(parts)}" for r, parts in by_res.items())

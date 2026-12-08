@@ -10,7 +10,7 @@ from test_service import ADMIN, mcp_call
 from omada_core.changes import InventoryError
 from omada_core.client import OmadaError
 from omada_core.engine import NotFoundError
-from omada_core.port_forward import ApplyError
+from omada_core.changes import ApplyError
 
 HEAD = "---\nport_forward_rules:\n"
 RULE = '  - name: "web"\n    external_port: "443"\n    forward_port: "443"\n    forward_ip: "192.0.2.1"\n'
@@ -26,16 +26,16 @@ NEW = {"external_port": "80", "forward_port": "80", "forward_ip": "192.0.2.1"}
 def test_delete_last_rule_then_create(repo, text):
     repo["pf"].write_text(text)
     e = engine(repo, in_sync())
-    e.delete_port_forward("web")
+    e.delete("port_forward_rules", "web")
     after = repo["pf"].read_text()
     data = YAML(typ="safe").load(after)
     assert data["port_forward_rules"] == [] and "about web" not in after
     for kept in ("# top", "# end", "# next key"):
         assert (kept in after) == (kept in text)
-    e.upsert_port_forward("http", NEW)
+    e.upsert("port_forward_rules", "http", NEW)
     after = repo["pf"].read_text()
     assert '\n  - name: "http"\n' in after, after
-    assert [r["name"] for r in e.list_port_forwards()] == ["http"]
+    assert [r["name"] for r in e.list_items("port_forward_rules")] == ["http"]
 
 
 def test_corrupting_edit_is_not_written(repo, monkeypatch):
@@ -62,7 +62,7 @@ def test_broken_yaml_is_an_inventory_error(client):
 def test_invalid_values_rejected(repo, field, value):
     e = engine(repo, in_sync(), guards={})
     with pytest.raises(InventoryError):
-        e.upsert_port_forward("web", {field: value})
+        e.upsert("port_forward_rules", "web", {field: value})
     assert repo["pf"].read_text() == PF_YAML and not e.touched
 
 
@@ -83,11 +83,11 @@ def test_name_with_slash(client):
 
 
 def test_restart_keeps_track_of_edits(repo):
-    engine(repo, in_sync()).upsert_port_forward("web", {"forward_port": "8443"})
+    engine(repo, in_sync()).upsert("port_forward_rules", "web", {"forward_port": "8443"})
     e = engine(repo, in_sync())  # restarted service
     assert e.discard()["restored"] and repo["pf"].read_text() == PF_YAML
 
-    e.upsert_port_forward("web", {"forward_port": "8443"})
+    e.upsert("port_forward_rules", "web", {"forward_port": "8443"})
     e = engine(repo, in_sync())
     res = e.apply(e.plan()["id"])
     assert res["git"]["committed"] and "warning" not in res["git"]
@@ -96,7 +96,7 @@ def test_restart_keeps_track_of_edits(repo):
 
 def test_file_committed_by_hand_is_forgotten(repo):
     e = engine(repo, in_sync())
-    e.upsert_port_forward("web", {"forward_port": "8443"})
+    e.upsert("port_forward_rules", "web", {"forward_port": "8443"})
     git(repo["root"], "-c", "user.name=t", "-c", "user.email=t@example.invalid",
         "commit", "-q", "-m", "by hand", "--", str(repo["pf"]))
     assert e.discard() == {"restored": []}
@@ -110,11 +110,11 @@ def test_discard_removes_only_files_it_created(repo, staged):
     repo["pf"].parent.mkdir(parents=True, exist_ok=True)
     repo["pf"].write_text(PF_YAML)  # the user's own untracked file survives
     e = engine(repo, in_sync())
-    e.upsert_port_forward("web", {"forward_port": "8443"})
+    e.upsert("port_forward_rules", "web", {"forward_port": "8443"})
     assert e.discard() == {"restored": []} and repo["pf"].exists()
 
     repo["pf"].unlink()
-    e.upsert_port_forward("http", NEW)
+    e.upsert("port_forward_rules", "http", NEW)
     if staged:  # left behind by a failed commit
         git(repo["root"], "add", str(repo["pf"]))
     assert e.discard()["restored"] and not repo["pf"].exists()
@@ -137,8 +137,8 @@ class FailingController(FakeController):
 def test_partial_apply(repo):
     ctl = FailingController(in_sync().rules)
     e = engine(repo, ctl)
-    e.upsert_port_forward("web", {"forward_port": "8443"})
-    e.upsert_port_forward("http", NEW)
+    e.upsert("port_forward_rules", "web", {"forward_port": "8443"})
+    e.upsert("port_forward_rules", "http", NEW)
     head = git(repo["root"], "rev-parse", "HEAD")
     plan = e.plan()
     with pytest.raises(ApplyError, match="already applied: update web") as err:
@@ -165,5 +165,5 @@ def test_partial_apply_over_rest(client):
 def test_first_rule_under_empty_or_missing_key(repo, text):
     repo["pf"].write_text(text)
     e = engine(repo, in_sync())
-    e.upsert_port_forward("http", NEW)
+    e.upsert("port_forward_rules", "http", NEW)
     assert '\n  - name: "http"\n' in repo["pf"].read_text()

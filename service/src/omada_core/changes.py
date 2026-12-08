@@ -1,6 +1,8 @@
 from dataclasses import dataclass, field
 from typing import Any, Literal
 
+from .client import OmadaError
+
 
 class InventoryError(ValueError):
     """Inventory (YAML) content cannot be mapped to the controller."""
@@ -26,3 +28,15 @@ class Change:
         if self.payload is not None:
             d["payload"] = self.payload
         return d
+
+
+class ApplyError(OmadaError):
+    """A write failed part way; `applied` is already on the controller."""
+
+    def __init__(self, cause: OmadaError, applied: list[dict[str, Any]], failed: dict[str, Any]):
+        done = ", ".join(f"{c['action']} {c['name']}" for c in applied) or "nothing"
+        super().__init__(f"{failed['action']} {failed['name']} failed: {cause} (already applied: {done})",
+                         cause.status, cause.error_code)
+        self.cause = cause
+        self.applied = applied
+        self.failed = failed

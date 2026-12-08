@@ -6,8 +6,9 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from .changes import Change, InventoryError
+from .changes import ApplyError, Change, InventoryError
 from .client import OmadaClient, OmadaError
+from .resource import Collection
 
 RESOURCE = "port_forward"
 INVENTORY_KEY = "port_forward_rules"
@@ -196,17 +197,6 @@ def fetch(client: OmadaClient) -> dict[str, Any]:
     }
 
 
-class ApplyError(OmadaError):
-    """A write failed part way; `applied` is already on the controller."""
-
-    def __init__(self, cause: OmadaError, applied: list[dict[str, Any]], failed: dict[str, Any]):
-        done = ", ".join(f"{c['action']} {c['name']}" for c in applied) or "nothing"
-        super().__init__(f"{failed['action']} {failed['name']} failed: {cause} (already applied: {done})",
-                         cause.status, cause.error_code)
-        self.applied = applied
-        self.failed = failed
-
-
 def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
     """Create/update first, delete last (so traffic never loses a rule that is only renamed)."""
     done = []
@@ -223,3 +213,30 @@ def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
             raise ApplyError(e, done, c.to_dict()) from e
         done.append(c.to_dict())
     return done
+
+
+COLLECTION = Collection(INVENTORY_KEY, "nat_port_forward.yml", RULE_KEYS, defaults={"enabled": True, "protocol": "tcp"},
+                        exclusive=EXCLUSIVE, unquoted=frozenset({"protocol"}))
+
+
+def _allowed(guards: dict[str, Any]) -> list[Any] | None:
+    return (guards.get(RESOURCE) or {}).get("allowed_external_ports")
+
+
+class PortForwards:
+    """The port_forward resource for the engine."""
+
+    name = RESOURCE
+    reads = (INVENTORY_KEY, "devices")
+
+    def check(self, inv: dict[str, Any], guards: dict[str, Any]) -> list[str]:
+        return guard_violations(validate_rules(inv.get(INVENTORY_KEY) or [], inv.get("devices")), _allowed(guards))
+
+    def plan(self, client: OmadaClient, inv: dict[str, Any], guards: dict[str, Any],
+             cleanup: bool) -> tuple[list[Change], list[str]]:
+        state = fetch(client)
+        desired = desired_state(inv.get(INVENTORY_KEY), inv.get("devices"), state["wan"])
+        return diff(desired, state["live"], cleanup), guard_violations(desired, _allowed(guards))
+
+    def apply(self, client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
+        return apply(client, changes)

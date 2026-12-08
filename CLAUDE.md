@@ -8,8 +8,10 @@
 
 - Before committing run `./tests/check.sh` (offline, Docker only). Changes to `service/` or the roles also need
   `./tests/e2e.sh` (throwaway controller in Docker; `--ansible` adds the playbook tests).
-- A new resource type in `omada_core`/omada-api gets an entry in `tests/e2e/resources.py`, REST + MCP endpoints, and
-  response models in `service/src/omada_service/schemas.py`; `service/tests/test_guards.py` must keep passing.
+- A new resource type in `omada_core`/omada-api: a `Resource` in `engine.RESOURCES` and its edited lists in
+  `engine.COLLECTIONS` (see `service/README.md`, Development), an entry in `tests/e2e/resources.py`, REST + MCP
+  endpoints, and response models in `service/src/omada_service/schemas.py`; `service/tests/test_guards.py` must keep
+  passing.
 - `service/openapi.yaml` is generated: after an API change run `UPDATE_OPENAPI=1 pytest tests/test_service.py` in
   `service/`; the unit tests fail while it is stale.
 - Passwords, PSKs and keys are write-only in the API: accepted on write, never returned (compare by hash).

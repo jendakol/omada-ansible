@@ -76,20 +76,19 @@ class Ops:
             self._audit(tok.name, action, args, "ok", _summary(result))
         return result
 
-    def list_port_forwards(self) -> list[dict[str, Any]]:
-        return self._run("read", "list_port_forwards", {}, self.engine.list_port_forwards, audit=False)
+    def list_items(self, action: str, key: str) -> list[dict[str, Any]]:
+        return self._run("read", action, {}, lambda: self.engine.list_items(key), audit=False)
 
     def pending(self) -> dict[str, Any]:
         return self._run("read", "pending", {}, self.engine.pending, audit=False)
 
-    def set_port_forward(self, name: str, fields: PortForwardFields) -> dict[str, Any]:
+    def upsert(self, action: str, key: str, name: str, fields: BaseModel) -> dict[str, Any]:
         patch = fields.model_dump(exclude_unset=True)
-        return self._run("edit", "set_port_forward", {"name": name, "fields": patch},
-                         lambda: self.engine.upsert_port_forward(name, patch))
+        return self._run("edit", action, {"name": name, "fields": patch},
+                         lambda: self.engine.upsert(key, name, patch))
 
-    def delete_port_forward(self, name: str) -> dict[str, Any]:
-        return self._run("edit", "delete_port_forward", {"name": name},
-                         lambda: self.engine.delete_port_forward(name))
+    def delete(self, action: str, key: str, name: str) -> dict[str, Any]:
+        return self._run("edit", action, {"name": name}, lambda: self.engine.delete(key, name))
 
     def discard(self) -> dict[str, Any]:
         return self._run("edit", "discard", {}, self.engine.discard)
