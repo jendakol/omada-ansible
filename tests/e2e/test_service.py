@@ -1,4 +1,4 @@
-"""Authentication, guards, port-forward specifics and the MCP endpoint."""
+"""Authentication, guards, port-forward and DHCP specifics, and the MCP endpoint."""
 import asyncio
 import json
 
@@ -7,7 +7,7 @@ from mcp.client.streamable_http import streamable_http_client
 from mcp.shared._httpx_utils import create_mcp_http_client
 
 from harness import SERVICE
-from resources import BASELINE
+from resources import BASELINE, reservations
 
 
 def test_tokens_and_scopes(api):
@@ -30,6 +30,35 @@ def test_forward_device_resolves_to_its_ip(api, ctl):
            {"external_port": "8082", "forward_port": "22", "forward_device": "test-device-2"})
     api.apply(("create", "e2e-dev"))
     assert ctl.port_forwards()["e2e-dev"]["forwardIp"] == "192.168.10.101"
+
+
+def test_reservation_ip_change_recreates_it(api, ctl):
+    api.ok("PATCH", "/devices/test-iot-device", {"ip": "192.168.20.11"})
+    api.apply(("create", "test-iot-device"), ("delete", "test-iot-device"))
+    assert reservations(ctl)["test-iot-device"]["ip"] == "192.168.20.11"
+    assert api.plan()["changes"] == []
+    api.ok("PATCH", "/devices/test-iot-device", {"ip": "192.168.20.10"})  # applied edits are committed
+    api.sync()
+
+
+def test_devices_swap_reserved_ips(api, ctl):
+    def swap(ip2, wired):
+        api.ok("PATCH", "/devices/test-device-2", {"ip": ip2})
+        status, _ = api.request("POST", "/plan")
+        assert status == 422, "two devices with one IP must not be planned"
+        api.ok("PATCH", "/devices/test-wired-device", {"ip": wired})
+        api.apply(("create", "test-device-2"), ("delete", "test-device-2"),
+                  ("create", "test-wired-device"), ("delete", "test-wired-device"))
+        live = reservations(ctl)
+        assert (live["test-device-2"]["ip"], live["test-wired-device"]["ip"]) == (ip2, wired)
+
+    swap("192.168.10.50", "192.168.10.101")
+    swap("192.168.10.101", "192.168.10.50")  # back: applied edits are committed
+
+
+def test_device_with_port_forward_cannot_be_deleted(api):
+    status, body = api.request("DELETE", "/devices/test-device-1")
+    assert status == 422 and "test-device-1" in body["detail"]
 
 
 def test_mcp_create_and_delete(ctl, api):

@@ -9,6 +9,7 @@ SITE = "Test-Automation"  # the only site the tests ever create, change or delet
 
 class Controller:
     PORT_FORWARDS = "/setting/transmission/portForwardings"
+    DHCP = "/setting/service/dhcp"
     PF_KEYS = ("status", "externalPort", "forwardIp", "forwardPort", "protocol", "dMZ", "from",
                "interfaceWanPortId", "virtualWanId")
 
@@ -102,3 +103,27 @@ class Controller:
         obj = self.port_forwards()[name]
         body = {"name": name, **{k: obj[k] for k in self.PF_KEYS if k in obj}, **fields}
         self.site("PUT", f"{self.PORT_FORWARDS}/{obj['id']}", json=body)
+
+    def networks(self):
+        return {n["name"]: n for n in self.site("GET", "/setting/lan/networks?currentPage=1&currentPageSize=100")["data"]}
+
+    def reservations(self):
+        """DHCP reservations keyed by MAC."""
+        result = self.site("GET", self.DHCP + "?currentPage=1&currentPageSize=100")
+        return {r["mac"]: r for r in result.get("data") or []}
+
+    def create_reservation(self, network, fields):
+        net = self.networks()[network]
+        self.site("POST", self.DHCP, json={
+            "netId": net["id"], "ipStart": net["dhcpSettings"]["ipRangeStart"],
+            "ipEnd": net["dhcpSettings"]["ipRangeEnd"], "description": "", "status": True, "options": [], **fields})
+
+    def update_reservation(self, mac, fields):
+        obj = self.reservations()[mac]
+        net = next(n for n in self.networks().values() if n["id"] == obj["netId"])
+        body = {k: obj[k] for k in ("netId", "mac", "clientName", "ip", "description", "status", "options")}
+        body.update(ipStart=net["dhcpSettings"]["ipRangeStart"], ipEnd=net["dhcpSettings"]["ipRangeEnd"], **fields)
+        self.site("PUT", f"{self.DHCP}/{mac}", json=body)
+
+    def delete_reservation(self, mac):
+        self.site("DELETE", f"{self.DHCP}/{mac}")

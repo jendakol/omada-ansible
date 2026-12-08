@@ -78,7 +78,7 @@ def test_responses_keep_engine_keys(client):
     assert rules and all(None not in r.values() for r in rules)
     r = client.patch("/api/v1/port-forwards/new", headers=ADMIN, json={
         "external_port": 80, "forward_port": "8080", "forward_ip": "192.168.1.5"}).json()
-    assert r["action"] == "created" and r["rule"]["external_port"] == "80" and "name" not in r
+    assert r["action"] == "created" and r["item"]["external_port"] == "80" and "name" not in r
     plan = client.post("/api/v1/plan", headers=ADMIN).json()
     assert [c["action"] for c in plan["changes"]] == ["create"] and "payload" in plan["changes"][0]
     done = client.post("/api/v1/apply", headers=ADMIN, json={"plan_id": plan["id"]}).json()

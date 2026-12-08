@@ -27,7 +27,7 @@ including:
 [`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
 `omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
 change against the live controller and applies it in about a second, committing the edited YAML to git.
-Currently covers port forwarding. The REST API is described in [service/openapi.yaml](service/openapi.yaml).
+Currently covers port forwarding and DHCP reservations (the device registry). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
 
 ### What is missing
 

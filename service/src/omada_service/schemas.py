@@ -33,11 +33,30 @@ class PortForward(BaseModel):
     description: str | None = None
 
 
+class Device(BaseModel):
+    """A device registry entry as stored in the inventory YAML. With ip + network it gets a DHCP reservation."""
+
+    name: str
+    mac: str | None = None
+    network: str | None = None
+    type: str | None = None
+    ip: str | None = None
+    hostname: str | None = None
+    description: str | None = None
+
+
 class EditResult(BaseModel):
     action: Literal["created", "updated", "deleted"]
     file: str = Field(description="Inventory file that was edited")
-    rule: PortForward | None = Field(None, description="The rule after the edit (created/updated)")
-    name: str | None = Field(None, description="Name of the deleted rule")
+    name: str | None = Field(None, description="Name of the deleted object")
+
+
+class PortForwardEdit(EditResult):
+    item: PortForward | None = Field(None, description="The rule after the edit (created/updated)")
+
+
+class DeviceEdit(EditResult):
+    item: Device | None = Field(None, description="The device after the edit (created/updated)")
 
 
 class Pending(BaseModel):
@@ -58,9 +77,9 @@ class FieldChange(BaseModel):
 
 class Change(BaseModel):
     action: Literal["create", "update", "delete"]
-    resource: str = Field(description="Resource type, e.g. port_forward")
+    resource: str = Field(description="Resource type: dhcp | port_forward")
     name: str
-    id: str | None = Field(None, description="Controller object id (update/delete)")
+    id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp)")
     fields: dict[str, FieldChange] | None = Field(None, description="Changed fields (update)")
     payload: dict[str, Any] | None = Field(None, description="Controller API body (create/update)")
 

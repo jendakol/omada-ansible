@@ -45,9 +45,12 @@ The controller needs a valid TLS certificate.
 What is checked: for each resource type (`e2e/resources.py`) create, update, delete, no-op second plan, stale plan
 (409), drift repair, discard and git commit; an object created directly on the controller shows as a delete and is
 removed; a field changed directly on the controller shows as an update and is restored; token scopes, guards, MCP;
-and parity with the Ansible role
+DHCP IP changes and two devices swapping IPs; and parity with the Ansible roles `port_forward` and `dhcp_reservations`
 (`changed=0` after a service apply, and the service has nothing to do after Ansible repairs drift). Results are read
 from the controller by a client independent of `omada_core`.
+
+The networks for the DHCP reservations are created by the `vlans` role before the service tests (the service does
+not manage VLANs yet).
 
 Not covered: there is no gateway device, so actual traffic forwarding and WAN selection are not tested.
 

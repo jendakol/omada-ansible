@@ -702,8 +702,11 @@ DELETE /api/v2/sites/{siteId}/setting/service/dhcp/{mac}
 - MAC address format: Dashes (AA-BB-CC-DD-EE-FF), not colons
 - MAC address in URL for update/delete operations
 - ipStart/ipEnd: Integer representation of DHCP pool range
-  - Example: 192.168.10.1 = 3232238080
+  - Example: 192.168.10.1 = 3232238081 (192.168.10.0 = 3232238080)
   - Calculation: (192 << 24) + (168 << 16) + (10 << 8) + 1
+  - The role and omada-api pass the network's `dhcpSettings.ipRangeStart` / `ipRangeEnd` through unchanged
+- Changing a reservation's IP: the role and omada-api (with auto-cleanup) delete and recreate it, deletes first,
+  so two devices can swap IPs
 
 ## Sites
 

@@ -102,6 +102,9 @@ fi
 
 echo "== Prepare controller, site Test-Automation, inventory"
 py prepare.py prepare
+# networks for the DHCP reservations; the service does not manage VLANs yet
+play "$WORK/vlans.log" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags vlans \
+    || { fail_log "$WORK/vlans.log"; exit 1; }
 
 docker run -d --name "$SERVICE" --network "$NET" --user "$UIDGID" "${SERVICE_ARGS[@]}" \
     -v "$WORK/config":/config:ro -v "$WORK":"$WORK" "$SERVICE_IMAGE" >/dev/null
@@ -109,8 +112,8 @@ docker run -d --name "$SERVICE" --network "$NET" --user "$UIDGID" "${SERVICE_ARG
 echo "== Service tests"
 py -m pytest -q -p no:cacheprovider
 
-echo "== Parity with Ansible (port_forward)"
-site() { play "$1" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags port_forward || { fail_log "$1"; return 1; }; }
+echo "== Parity with Ansible (port_forward, dhcp)"
+site() { play "$1" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags port_forward,dhcp || { fail_log "$1"; return 1; }; }
 py parity.py seed
 site "$WORK/parity1.log"
 recap "$WORK/parity1.log"

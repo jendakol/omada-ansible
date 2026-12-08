@@ -46,7 +46,7 @@ def test_create_and_delete_edit_yaml(repo):
 def test_exclusive_keys_swap(repo):
     e = engine(repo, in_sync())
     r = e.upsert("port_forward_rules", "web", {"forward_ip": "192.0.2.99"})
-    assert "forward_device" not in r["rule"]
+    assert "forward_device" not in r["item"]
 
 
 def test_edit_validation_and_guard(repo):

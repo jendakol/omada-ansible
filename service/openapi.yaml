@@ -75,6 +75,184 @@ paths:
       - bearer: []
       summary: Apply
       x-required-scope: apply
+  /devices:
+    get:
+      description: |-
+        Devices of the inventory registry. Devices with ip + network get a DHCP reservation.
+
+        Required scope: `read`.
+      operationId: list_devices
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Device'
+                title: Response List Devices
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Devices
+      x-required-scope: read
+  /devices/{name}:
+    delete:
+      description: |-
+        Remove a device from the inventory; apply deletes its DHCP reservation. Refused while a port forward refers to it.
+
+        Required scope: `edit`.
+      operationId: delete_device
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Delete Device
+      x-required-scope: edit
+    get:
+      description: |-
+        One device from the inventory.
+
+        Required scope: `read`.
+      operationId: get_device
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Device'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Device
+      x-required-scope: read
+    patch:
+      description: |-
+        Create or patch a device in the inventory (nothing is applied). Omitted fields stay, `null` removes a field. ip + network give the device a DHCP reservation.
+
+        Required scope: `edit`.
+      operationId: set_device
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/DeviceFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeviceEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Device
+      x-required-scope: edit
   /discard:
     post:
       description: |-
@@ -255,7 +433,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EditResult'
+                $ref: '#/components/schemas/PortForwardEdit'
           description: Successful Response
         '401':
           content:
@@ -357,7 +535,7 @@ paths:
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/EditResult'
+                $ref: '#/components/schemas/PortForwardEdit'
           description: Successful Response
         '401':
           content:
@@ -468,7 +646,7 @@ components:
           anyOf:
           - type: string
           - type: 'null'
-          description: Controller object id (update/delete)
+          description: Controller object id (update/delete; the MAC for dhcp)
           title: Id
         name:
           title: Name
@@ -481,7 +659,7 @@ components:
           description: Controller API body (create/update)
           title: Payload
         resource:
-          description: Resource type, e.g. port_forward
+          description: 'Resource type: dhcp | port_forward'
           title: Resource
           type: string
       required:
@@ -490,19 +668,48 @@ components:
       - name
       title: Change
       type: object
-    Discarded:
+    Device:
+      description: A device registry entry as stored in the inventory YAML. With ip + network it gets a DHCP 
+        reservation.
       properties:
-        restored:
-          description: Files reverted to the last commit
-          items:
-            type: string
-          title: Restored
-          type: array
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        hostname:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hostname
+        ip:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ip
+        mac:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Mac
+        name:
+          title: Name
+          type: string
+        network:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Network
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Type
       required:
-      - restored
-      title: Discarded
+      - name
+      title: Device
       type: object
-    EditResult:
+    DeviceEdit:
       properties:
         action:
           enum:
@@ -515,21 +722,74 @@ components:
           description: Inventory file that was edited
           title: File
           type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/Device'
+          - type: 'null'
+          description: The device after the edit (created/updated)
         name:
           anyOf:
           - type: string
           - type: 'null'
-          description: Name of the deleted rule
+          description: Name of the deleted object
           title: Name
-        rule:
-          anyOf:
-          - $ref: '#/components/schemas/PortForward'
-          - type: 'null'
-          description: The rule after the edit (created/updated)
       required:
       - action
       - file
-      title: EditResult
+      title: DeviceEdit
+      type: object
+    DeviceFields:
+      additionalProperties: false
+      description: Inventory fields of a device; omitted = unchanged, null = remove the key.
+      properties:
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        hostname:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Client name on the controller; defaults to the device name
+          title: Hostname
+        ip:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Reserved IPv4 address; with network it creates a DHCP reservation
+          title: Ip
+        mac:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: MAC address; stored as AA-BB-CC-DD-EE-FF
+          title: Mac
+        network:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Network (VLAN) name on the controller
+          title: Network
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: wifi | wired
+          title: Type
+      title: DeviceFields
+      type: object
+    Discarded:
+      properties:
+        restored:
+          description: Files reverted to the last commit
+          items:
+            type: string
+          title: Restored
+          type: array
+      required:
+      - restored
+      title: Discarded
       type: object
     Error:
       properties:
@@ -757,6 +1017,35 @@ components:
       required:
       - name
       title: PortForward
+      type: object
+    PortForwardEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/PortForward'
+          - type: 'null'
+          description: The rule after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted object
+          title: Name
+      required:
+      - action
+      - file
+      title: PortForwardEdit
       type: object
     PortForwardFields:
       additionalProperties: false

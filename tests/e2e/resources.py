@@ -1,8 +1,24 @@
 """One Resource per service resource type; test_lifecycle.py runs the same scenarios for each."""
+import os
 from dataclasses import dataclass
 from typing import Callable
 
+import yaml
+
 BASELINE = "Test-Port-Forward"  # the only port forward in the test inventory
+with open(os.path.join(os.path.dirname(__file__), "../inventories/test/group_vars/all/infra_devices.yml")) as f:
+    TEST_DEVICES = yaml.safe_load(f)["devices"]  # all have ip + network, so all have a reservation
+E2E_MAC = "AA-BB-CC-DD-EE-60"
+# Reservations are keyed by MAC; the scenarios name them by device.
+DEVICE_BY_MAC = {d["mac"]: d["name"] for d in TEST_DEVICES} | {E2E_MAC: "e2e-dhcp"}
+
+
+def reservations(ctl):
+    return {DEVICE_BY_MAC.get(mac, r["clientName"]): r for mac, r in ctl.reservations().items()}
+
+
+def mac_of(ctl, name):
+    return reservations(ctl)[name]["mac"]
 
 
 @dataclass(frozen=True)
@@ -38,5 +54,22 @@ RESOURCES = {
         direct_update=lambda ctl, name, fields: ctl.update_port_forward(name, fields),
         created={"externalPort": "8081", "forwardPort": "80", "forwardIp": "192.168.10.50", "status": True},
         updated={"forwardPort": "8000", "status": False},
+    ),
+    "dhcp": Resource(
+        path="/devices",
+        name="e2e-dhcp",
+        baseline=tuple(d["name"] for d in TEST_DEVICES),
+        create={"mac": E2E_MAC, "network": "Test-Trusted", "ip": "192.168.10.160", "type": "wired"},
+        update={"description": "e2e changed"},  # an IP change is delete + create, see test_service.py
+        rogue={"name": "e2e-rogue", "mac": "AA-BB-CC-DD-EE-61", "ip": "192.168.10.161"},
+        drift={"description": "drifted"},
+        live=reservations,
+        drop=lambda ctl, name: ctl.delete_reservation(mac_of(ctl, name)),
+        direct_create=lambda ctl, f: ctl.create_reservation(
+            "Test-Trusted", {"clientName": f["name"], **{k: v for k, v in f.items() if k != "name"}}),
+        direct_update=lambda ctl, name, fields: ctl.update_reservation(mac_of(ctl, name), fields),
+        created={"mac": E2E_MAC, "ip": "192.168.10.160", "clientName": "e2e-dhcp", "description": "",
+                 "status": True},
+        updated={"description": "e2e changed"},
     ),
 }

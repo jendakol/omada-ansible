@@ -11,6 +11,7 @@ from typing import Any
 
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 
+from . import dhcp
 from . import port_forward as pf
 from .changes import ApplyError, InventoryError
 from .client import OmadaClient
@@ -22,9 +23,9 @@ PLAN_TTL = 15 * 60
 STATE_FILE = "omada-api-state.json"  # in the git dir
 CLEANUP_KEY = "omada_auto_cleanup"
 # Planned and applied in this order (dependencies first).
-RESOURCES: list[Resource] = [pf.PortForwards()]
+RESOURCES: list[Resource] = [dhcp.Reservations(), pf.PortForwards()]
 # Inventory lists the service edits.
-COLLECTIONS: dict[str, Collection] = {c.key: c for c in (pf.COLLECTION,)}
+COLLECTIONS: dict[str, Collection] = {c.key: c for c in (dhcp.COLLECTION, pf.COLLECTION)}
 
 
 class ConflictError(RuntimeError):
@@ -187,7 +188,7 @@ class Engine:
                             for k in sorted(merged, key=lambda k: order.get(k, len(order)))})
 
             path = self._edit(coll, mutate)
-            return {"action": "updated" if existing else "created", "file": path.name, "rule": merged}
+            return {"action": "updated" if existing else "created", "file": path.name, "item": merged}
 
     def delete(self, key: str, name: str) -> dict[str, Any]:
         coll = self._collection(key)

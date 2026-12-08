@@ -17,15 +17,17 @@ from omada_core.client import OmadaError
 from omada_core.changes import ApplyError, InventoryError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git, GitError
+from omada_core.dhcp import DEVICES_KEY as DEV
 from omada_core.port_forward import INVENTORY_KEY as PF
 
 from . import __version__
 from . import config as cfg
 from . import schemas as sch
-from .ops import Ops, PortForwardFields, ScopeError, current_token
+from .ops import DeviceFields, Ops, PortForwardFields, ScopeError, current_token
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
-Workflow: change rules with set_port_forward / delete_port_forward (this only edits YAML),
+Workflow: change port forwards (set_port_forward / delete_port_forward) or devices and their DHCP
+reservations (set_device / delete_device); this only edits YAML,
 review with pending_changes, then plan, show the plan to the user, and apply(plan_id).
 Apply pushes to the live router and commits the edited files to git; discard_changes reverts edits."""
 
@@ -123,21 +125,40 @@ def build_mcp(ops: Ops) -> MCPServer:
         protocol: tcp | udp | both. Use forward_device (device registry name) or forward_ip.
         wan_interfaces omitted = all active WANs. New external ports may be refused by the allowlist guard.
         """
-        given = {k: v for k, v in dict(enabled=enabled, external_port=external_port, forward_port=forward_port,
-                                       protocol=protocol, forward_device=forward_device, forward_ip=forward_ip,
-                                       wan_interfaces=wan_interfaces, description=description).items()
-                 if v is not None}
-        unknown = sorted(set(remove or []) - set(PortForwardFields.model_fields))
-        if unknown:
-            raise ToolError(f"unknown field(s) in remove: {', '.join(unknown)}")
-        for k in remove or []:
-            given[k] = None
-        return await run(ops.upsert, "set_port_forward", PF, name, PortForwardFields(**given))
+        fields = _fields(PortForwardFields, remove, enabled=enabled, external_port=external_port,
+                         forward_port=forward_port, protocol=protocol, forward_device=forward_device,
+                         forward_ip=forward_ip, wan_interfaces=wan_interfaces, description=description)
+        return await run(ops.upsert, "set_port_forward", PF, name, fields)
 
     @mcp.tool()
     async def delete_port_forward(name: str) -> dict[str, Any]:
         """Remove a port forwarding rule from the inventory (YAML only; apply deletes it on the controller)."""
         return await run(ops.delete, "delete_port_forward", PF, name)
+
+    @mcp.tool()
+    async def list_devices() -> list[dict[str, Any]]:
+        """List devices of the inventory registry (YAML). Devices with ip + network get a DHCP reservation."""
+        return await run(ops.list_items, "list_devices", DEV)
+
+    @mcp.tool()
+    async def set_device(name: str, mac: str | None = None, network: str | None = None, type: str | None = None,
+                         ip: str | None = None, hostname: str | None = None, description: str | None = None,
+                         remove: list[str] | None = None) -> dict[str, Any]:
+        """Create or update a device in the inventory (YAML only, nothing is applied).
+
+        Only the given fields change. `remove` lists field names to delete from the device.
+        ip + network (a network name on the controller) give the device a DHCP reservation; removing ip drops it.
+        hostname is the client name on the controller (default: the device name). type: wifi | wired.
+        """
+        fields = _fields(DeviceFields, remove, mac=mac, network=network, type=type, ip=ip, hostname=hostname,
+                         description=description)
+        return await run(ops.upsert, "set_device", DEV, name, fields)
+
+    @mcp.tool()
+    async def delete_device(name: str) -> dict[str, Any]:
+        """Remove a device from the inventory (YAML only; apply deletes its DHCP reservation).
+        Refused while a port forward refers to it."""
+        return await run(ops.delete, "delete_device", DEV, name)
 
     @mcp.tool()
     async def pending_changes() -> dict[str, Any]:
@@ -162,6 +183,19 @@ def build_mcp(ops: Ops) -> MCPServer:
         return await run(ops.apply, plan_id, message)
 
     return mcp
+
+
+def _fields(model: type[BaseModel], remove: list[str] | None, **given: Any) -> BaseModel:
+    """MCP arguments -> patch model: None = unchanged, names in `remove` = delete the key."""
+    unknown = sorted(set(remove or []) - set(model.model_fields))
+    if unknown:
+        raise ToolError(f"unknown field(s) in remove: {', '.join(unknown)}")
+    patch = {k: v for k, v in given.items() if v is not None}
+    patch.update(dict.fromkeys(remove or []))
+    try:
+        return model(**patch)
+    except ValueError as e:
+        raise ToolError(str(e)) from e
 
 
 def _finish_schema(schema: dict[str, Any]) -> None:
@@ -223,16 +257,41 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
                 return r
         raise HTTPException(404, f"port forward {name!r} not found")
 
-    @api.patch("/port-forwards/{name:path}", response_model=sch.EditResult,
+    @api.patch("/port-forwards/{name:path}", response_model=sch.PortForwardEdit,
                **op("edit", "Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, "
                             "`null` removes a field.", 422))
     def set_port_forward(name: str, fields: PortForwardFields) -> dict[str, Any]:
         return ops.upsert("set_port_forward", PF, name, fields)
 
-    @api.delete("/port-forwards/{name:path}", response_model=sch.EditResult,
+    @api.delete("/port-forwards/{name:path}", response_model=sch.PortForwardEdit,
                 **op("edit", "Remove a rule from the inventory; apply deletes it on the controller.", 404))
     def delete_port_forward(name: str) -> dict[str, Any]:
         return ops.delete("delete_port_forward", PF, name)
+
+    @api.get("/devices", response_model=list[sch.Device],
+             **op("read", "Devices of the inventory registry. Devices with ip + network get a DHCP reservation."))
+    def list_devices() -> list[dict[str, Any]]:
+        return ops.list_items("list_devices", DEV)
+
+    @api.get("/devices/{name:path}", response_model=sch.Device,
+             **op("read", "One device from the inventory.", 404))
+    def get_device(name: str) -> dict[str, Any]:
+        for d in ops.list_items("get_device", DEV):
+            if d.get("name") == name:
+                return d
+        raise HTTPException(404, f"device {name!r} not found")
+
+    @api.patch("/devices/{name:path}", response_model=sch.DeviceEdit,
+               **op("edit", "Create or patch a device in the inventory (nothing is applied). Omitted fields stay, "
+                            "`null` removes a field. ip + network give the device a DHCP reservation.", 422))
+    def set_device(name: str, fields: DeviceFields) -> dict[str, Any]:
+        return ops.upsert("set_device", DEV, name, fields)
+
+    @api.delete("/devices/{name:path}", response_model=sch.DeviceEdit,
+                **op("edit", "Remove a device from the inventory; apply deletes its DHCP reservation. Refused while "
+                             "a port forward refers to it.", 404, 422))
+    def delete_device(name: str) -> dict[str, Any]:
+        return ops.delete("delete_device", DEV, name)
 
     @api.get("/pending", response_model=sch.Pending,
              **op("read", "Uncommitted inventory edits as a git diff.", 500))

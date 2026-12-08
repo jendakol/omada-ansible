@@ -14,7 +14,8 @@ The YAML inventory in git remains the **source of truth**. The API edits the YAM
 formatting), and `apply` pushes it to the controller and commits the edited files. Direct controller edits would be
 wiped by `omada_auto_cleanup` anyway.
 
-Covered resources: **port forwarding**. Other resources still go through the Ansible roles.
+Covered resources: **DHCP reservations** (from the device registry) and **port forwarding**. Other resources still
+go through the Ansible roles.
 
 ## Workflow
 
@@ -27,7 +28,8 @@ set/delete (edit YAML) ─► pending (git diff) ─► plan (live diff, plan_id
 - `apply` refuses with **409** when the inventory files or the controller changed since the plan (hash of the
   inventory files + a fresh diff must match), so you always apply exactly what you reviewed.
   Plans expire after 15 minutes.
-- Order: create/update first, then deletes. The YAML is committed **only after a successful apply**, with
+- Resources are applied in the order of `site.yml` (DHCP, then port forwarding). Port forwards: create/update
+  first, then deletes. DHCP: deletes first (they free IPs), then updates, then creates. The YAML is committed **only after a successful apply**, with
   `git commit --only -- <files>`, so other staged or dirty files in the repo are left alone. It never pushes.
 - Only files edited through the service are committed (and reverted by `discard`). The list survives restarts in
   `omada-api-state.json` inside the git dir. `discard` also removes a file the service created.
@@ -48,6 +50,10 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/port-forwards/{name}` | read | |
 | PATCH | `/api/v1/port-forwards/{name}` | edit | create or patch; `null` removes a key |
 | DELETE | `/api/v1/port-forwards/{name}` | edit | |
+| GET | `/api/v1/devices` | read | device registry from YAML |
+| GET | `/api/v1/devices/{name}` | read | |
+| PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
+| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward uses the device |
 | GET | `/api/v1/pending` | read | uncommitted inventory diff |
 | POST | `/api/v1/discard` | edit | revert files edited through the service |
 | POST | `/api/v1/plan` | read | |
@@ -61,9 +67,9 @@ Secrets such as passwords are write-only: request models mark them `writeOnly`, 
 After changing the API, regenerate the file: `UPDATE_OPENAPI=1 pytest tests/test_service.py` (the unit tests fail
 while it is stale).
 
-Errors: 401 no or invalid token, 403 missing scope, 404 unknown rule or plan, 409 stale plan, 422 invalid rule or guard,
-502 controller error.
-Unknown fields are rejected. A rule name may contain `/`.
+Errors: 401 no or invalid token, 403 missing scope, 404 unknown object or plan, 409 stale plan, 422 invalid input
+or guard, 502 controller error.
+Unknown fields are rejected. A name may contain `/`.
 
 ```bash
 H="Authorization: Bearer $TOKEN"
@@ -78,12 +84,27 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ## MCP
 
-Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `pending_changes`, `discard_changes`,
-`plan`, `apply`. These are the same operations, scopes and audit as REST.
+Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
+`delete_device`, `pending_changes`, `discard_changes`, `plan`, `apply`. These are the same operations, scopes and audit as REST.
 
 ```bash
 claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Authorization: Bearer $TOKEN"
 ```
+
+## DHCP reservations
+
+The service edits the device registry (`devices`); the reservations follow from it, as in the `dhcp_reservations`
+role:
+
+- a device with `ip` and `network` gets a reservation; `clientName` is its `hostname`, or else its name;
+- the reservation is identified by the MAC (stored as `AA-BB-CC-DD-EE-FF`; the API accepts colons and lower case);
+- a network in the hand-written `dhcp_reservations` map replaces the generated list of that network. The service
+  reads the map but does not edit it;
+- with `omada_auto_cleanup`, an IP change is a delete + create (so two devices can swap IPs), and reservations
+  of unknown MACs are deleted. Without cleanup, an IP change is an update and nothing is deleted. When no device
+  has a reservation, the controller's reservations are left alone;
+- a duplicate MAC or IP, an unknown network or a network without a DHCP range fails the plan (not the edit, so a
+  swap can be made in two edits).
 
 ## Guards
 
@@ -92,6 +113,7 @@ claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Author
   `omada_port_forward_allowed_external_ports`.
 - Rules are validated on edit: required fields, ports 1-65535 (ranges ascending), IPv4 address, protocol,
   known `forward_device`, exclusive keys. Plan and the Ansible role apply the same checks.
+- Devices are validated on edit: MAC format, IPv4 address, unique names; see DHCP reservations for the rest.
 
 ## Audit
 

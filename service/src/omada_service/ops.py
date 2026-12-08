@@ -1,6 +1,7 @@
 """Operations shared by REST and MCP: scope check + audit around the engine."""
 
 import contextvars
+import ipaddress
 import json
 import logging
 import threading
@@ -10,6 +11,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from omada_core.dhcp import normalize_mac
 from omada_core.engine import Engine
 from omada_core.secrets import mask
 
@@ -42,6 +44,29 @@ class PortForwardFields(BaseModel):
     @classmethod
     def _port_str(cls, v: Any) -> Any:
         return str(v) if isinstance(v, int) else v
+
+
+class DeviceFields(BaseModel):
+    """Inventory fields of a device; omitted = unchanged, null = remove the key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    mac: str | None = Field(None, description="MAC address; stored as AA-BB-CC-DD-EE-FF")
+    network: str | None = Field(None, description="Network (VLAN) name on the controller")
+    type: str | None = Field(None, description="wifi | wired")
+    ip: str | None = Field(None, description="Reserved IPv4 address; with network it creates a DHCP reservation")
+    hostname: str | None = Field(None, description="Client name on the controller; defaults to the device name")
+    description: str | None = None
+
+    @field_validator("mac")
+    @classmethod
+    def _mac(cls, v: str | None) -> str | None:
+        return None if v is None else normalize_mac(v)
+
+    @field_validator("ip")
+    @classmethod
+    def _ip(cls, v: str | None) -> str | None:
+        return None if v is None else str(ipaddress.IPv4Address(v))
 
 
 class Ops:
