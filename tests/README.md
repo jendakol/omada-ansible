@@ -58,6 +58,7 @@ All tests validate the complete lifecycle: **CREATE** → **UPDATE** → **IDEMP
 | **controller_auth** | Authentication | Controller login and site selection |
 | **infra_networks** | VLANs & DHCP | Network creation, DHCP auto-generation from devices |
 | **wireless_ssids** | WiFi SSIDs | SSID creation, security settings, renaming |
+| **wireless_ppsk** | PPSK | PPSK profiles and their keys |
 | **security_ip_groups** | IP Groups | IP group management, adding addresses |
 | **security_firewall** | Firewall Rules | ACL rules, inter-VLAN policies, rule ordering |
 | **services_multicast** | mDNS Forwarding | Multicast service discovery across VLANs |
@@ -65,8 +66,6 @@ All tests validate the complete lifecycle: **CREATE** → **UPDATE** → **IDEMP
 | **infra_dhcp_reservations** | DHCP Reservations | Manual reservations, IP/name/enabled updates, cleanup |
 | **services_wireguard** | WireGuard VPN | Servers and peers (works without a gateway), updates, cleanup |
 | **cleanup** | Auto-cleanup | Deletion of objects removed from config for every resource type, incl. referenced objects removed together with their referrers (VLAN, PPSK profile, IP groups) |
-
-**Status**: ✅ All tests passing (7/7 tests, 100% success rate)
 
 ## Running Tests
 

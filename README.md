@@ -690,7 +690,7 @@ Requests and payloads in detail: [API_REFERENCE.md](API_REFERENCE.md).
 Everything runs in Docker. See [tests/README.md](tests/README.md) for details.
 
 ```bash
-./tests/check.sh               # offline: Ansible syntax-check + service unit tests (before every commit)
+./tests/check.sh               # offline: data scan, syntax-check, unit tests (before every commit)
 ./tests/e2e.sh                 # omada-api end-to-end against a throwaway controller in Docker (~2 min)
 ./tests/e2e.sh --ansible       # plus all playbook tests against the same controller (~11 min)
 ./tests/e2e.sh --vault         # against your own controller; touches only the site Test-Automation

@@ -1,5 +1,5 @@
 #!/bin/bash
-# Offline pre-commit checks: Ansible syntax-check and service unit tests. Needs only Docker.
+# Offline pre-commit checks: personal-data scan, Ansible syntax-check and service unit tests. Needs only Docker.
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
@@ -24,6 +24,14 @@ syntax_check() { # playbook path relative to tests/ (the ansible.cfg dir)
         ansible-playbook --syntax-check -i inventories/test/hosts.yml "$1"
 }
 
+echo "== Personal data =="
+if tests/scan-personal-data.sh; then
+    record "personal data scan" PASS
+else
+    record "personal data scan" FAIL
+fi
+
+echo
 echo "== Ansible syntax-check =="
 RUNNER_IMAGE=$(runner/build.sh)
 echo "runner image: $RUNNER_IMAGE"

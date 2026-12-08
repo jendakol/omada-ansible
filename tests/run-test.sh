@@ -28,6 +28,8 @@ fi
 TEST_NAME=$1
 shift
 
+cd "$(dirname "$0")/.."
+
 # Test playbook file
 TEST_PLAYBOOK="tests/playbooks/test_${TEST_NAME}.yml"
 
@@ -62,7 +64,7 @@ fi
 
 # Run the test with Docker
 # Uses host network to access production controller
-RUNNER_IMAGE=$("$(dirname "$0")/../runner/build.sh")
+RUNNER_IMAGE=$(runner/build.sh)
 docker run --rm \
   --network host \
   -e ANSIBLE_REMOTE_TMP=/tmp \

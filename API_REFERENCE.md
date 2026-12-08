@@ -366,8 +366,8 @@ GET /api/v2/sites/{siteId}/setting/profiles/groups?type=1&currentPage=1&currentP
 ### Get IP-Port Group (Example Response)
 ```json
 {
-  "groupId": "695fde26312aea18bfb13fa1",
-  "site": "695570eb836e41425b5c9738",
+  "groupId": "000000000000000000000001",
+  "site": "000000000000000000000002",
   "name": "dns group",
   "ipList": [
     {
@@ -521,9 +521,9 @@ Body: {
   "policy": 0,  # 0=deny, 1=allow
   "protocols": [256],  # 256=all protocols
   "sourceType": 0,  # 0=network
-  "sourceIds": ["69557123836e41425b5c9768"],  # Network ID
+  "sourceIds": ["000000000000000000000003"],  # Network ID
   "destinationType": 2,  # 2=IP-Port group
-  "destinationIds": ["696019fb312aea18bfb1462d"],  # IP-Port group ID
+  "destinationIds": ["000000000000000000000004"],  # IP-Port group ID
   "direction": {
     "wanInIds": [],
     "vpnInIds": [],
@@ -551,9 +551,9 @@ Body: {
   "policy": 0,
   "protocols": [256],
   "sourceType": 1,  # 1=IP group (type=0)
-  "sourceIds": ["695570eb836e41425b5c9752"],  # IP group ID
+  "sourceIds": ["000000000000000000000005"],  # IP group ID
   "destinationType": 2,  # 2=IP-Port group (type=1)
-  "destinationIds": ["696019fb312aea18bfb1462d"],  # IP-Port group ID
+  "destinationIds": ["000000000000000000000004"],  # IP-Port group ID
   "bindingType": 0,
   "customAclPorts": [],
   "type": 1,  # 1=Switch ACL
@@ -578,9 +578,9 @@ Body: {
   "policy": 0,
   "protocols": [256],
   "sourceType": 2,  # 2=IP-Port group (type=1)
-  "sourceIds": ["696019fb312aea18bfb1462d"],  # IP-Port group ID
+  "sourceIds": ["000000000000000000000004"],  # IP-Port group ID
   "destinationType": 2,  # 2=IP-Port group (type=1)
-  "destinationIds": ["695fde26312aea18bfb13fa1"],  # IP-Port group ID
+  "destinationIds": ["000000000000000000000001"],  # IP-Port group ID
   "type": 2,  # 2=EAP ACL
   "ipSec": 0,
   "customAclOsws": [],
@@ -881,8 +881,8 @@ DELETE /api/v2/sites/{siteId}/setting/service/mdns/{ruleId}
 ```json
 {
   "indexes": {
-    "6958cf702471ae0032f6d142": 8,
-    "6957c776836e41425b5cb7a7": 9
+    "000000000000000000000006": 8,
+    "000000000000000000000007": 9
   },
   "type": 0
 }

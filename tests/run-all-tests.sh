@@ -1,5 +1,5 @@
 #!/bin/bash
-# Run all enhanced tests (02-08) with optional random order and iterations
+# Run all playbook tests with optional random order and iterations
 #
 # Usage:
 #   ./run-all-tests.sh                    # Run tests in order once
@@ -66,7 +66,7 @@ done
 
 # Test suite
 # Note: DHCP test removed - reservations now auto-generated from infra_devices.yml
-TESTS=(infra_networks infra_dhcp_reservations wireless_ssids security_ip_groups security_firewall services_multicast services_wireguard nat_port_forward cleanup)
+TESTS=(controller_auth infra_networks infra_dhcp_reservations wireless_ssids wireless_ppsk security_ip_groups security_firewall services_multicast services_wireguard nat_port_forward cleanup)
 
 # Setup logging
 if [ -n "$LOG_FILE" ]; then

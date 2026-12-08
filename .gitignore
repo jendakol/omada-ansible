@@ -34,3 +34,4 @@ tests/inventories/test/group_vars/all/vault.yml
 .pytest_cache/
 .venv/
 *.egg-info/
+tests/.personal-patterns
