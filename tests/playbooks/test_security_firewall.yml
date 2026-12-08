@@ -8,6 +8,31 @@
   gather_facts: false
   vars:
     omada_api_debug: true
+    # Switch and EAP rules; later phases keep them in firewall_acl_rules (auto-cleanup would delete them)
+    test_switch_rule:
+      name: "Test-Switch-Rule"
+      acl_type: switch
+      action: allow
+      enabled: true
+      protocols: [tcp]
+      source_type: network
+      source_vlans: [10]
+      destination_type: network
+      destination_vlans: [20]
+      enable_logging: false
+    test_eap_rule:
+      name: "Test-EAP-Rule"
+      acl_type: eap
+      action: allow
+      enabled: true
+      protocols: [tcp]
+      source_type: ip_group
+      source_ip_groups: ["Test-IP-Port-Group"]
+      destination_type: ip_group
+      destination_ip_groups: ["Test-IP-Port-Direct"]
+      enable_logging: false
+    test_switch_rule_updated: "{{ test_switch_rule | combine({'action': 'deny', 'protocols': ['udp']}) }}"
+    test_eap_rule_updated: "{{ test_eap_rule | combine({'action': 'deny', 'enabled': false}) }}"
 
   tasks:
     # ==========================================
@@ -261,6 +286,137 @@
             fail_msg: "Configuration changed when it shouldn't have (not idempotent)"
             success_msg: "✓ Idempotency check passed - no changes made"
 
+    # ==========================================
+    # PHASE 5: SWITCH + EAP - CREATE
+    # ==========================================
+    - name: "PHASE 5: SWITCH/EAP CREATE - Add a switch rule and an EAP rule"
+      block:
+        - name: Add switch and EAP rules (gateway rules stay in the list)
+          set_fact:
+            firewall_acl_rules: "{{ firewall_acl_rules + [test_switch_rule, test_eap_rule] }}"
+
+        - name: Re-run firewall_policies role with switch and EAP rules
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch switch (type=1) and EAP (type=2) ACL rules
+          uri:
+            url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type={{ item }}"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          loop: [1, 2]
+          register: verify_switch_eap
+
+        - name: Extract switch and EAP rules
+          set_fact:
+            _switch_rules: "{{ verify_switch_eap.results[0].json.result.data | default(verify_switch_eap.results[0].json.data | default([])) }}"
+            _eap_rules: "{{ verify_switch_eap.results[1].json.result.data | default(verify_switch_eap.results[1].json.data | default([])) }}"
+
+        - name: Verify switch and EAP rules were created with the configured settings
+          assert:
+            that:
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | list | length) == 1
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).policy == 1
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).status == true
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).protocols == [6]
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).sourceType == 0
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).destinationType == 0
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | list | length) == 1
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).policy == 1
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).status == true
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).protocols == [6]
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).sourceType == 2
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).destinationType == 2
+            fail_msg: "Switch or EAP rule not created with the configured settings"
+            success_msg: "✓ Switch and EAP rules created (allow, tcp; EAP uses IP-Port groups)"
+
+        - name: Remember switch and EAP rule IDs for the update check
+          set_fact:
+            _test_switch_id: "{{ (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).id }}"
+            _test_eap_id: "{{ (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).id }}"
+
+    # ==========================================
+    # PHASE 6: SWITCH + EAP - UPDATE in place
+    # ==========================================
+    - name: "PHASE 6: SWITCH/EAP UPDATE - Change action, protocols and enabled state"
+      block:
+        - name: Replace the switch and EAP rules with their updated versions
+          set_fact:
+            firewall_acl_rules: "{{ (firewall_acl_rules | rejectattr('name', 'in', ['Test-Switch-Rule', 'Test-EAP-Rule']) | list) + [test_switch_rule_updated, test_eap_rule_updated] }}"
+
+        - name: Re-run firewall_policies role with updated switch and EAP rules
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch switch and EAP ACL rules after update
+          uri:
+            url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type={{ item }}"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          loop: [1, 2]
+          register: verify_switch_eap_update
+
+        - name: Extract switch and EAP rules after update
+          set_fact:
+            _switch_rules: "{{ verify_switch_eap_update.results[0].json.result.data | default(verify_switch_eap_update.results[0].json.data | default([])) }}"
+            _eap_rules: "{{ verify_switch_eap_update.results[1].json.result.data | default(verify_switch_eap_update.results[1].json.data | default([])) }}"
+
+        - name: Verify switch and EAP rules were updated in place (same ID)
+          assert:
+            that:
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).id == _test_switch_id
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).policy == 0
+              - (_switch_rules | selectattr('name', 'equalto', 'Test-Switch-Rule') | first).protocols == [17]
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).id == _test_eap_id
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).policy == 0
+              - (_eap_rules | selectattr('name', 'equalto', 'Test-EAP-Rule') | first).status == false
+            fail_msg: "Switch or EAP rule not updated in place"
+            success_msg: "✓ Switch and EAP rules updated in place (deny, udp; EAP disabled)"
+
+    # ==========================================
+    # PHASE 7: SWITCH + EAP - IDEMPOTENCY
+    # ==========================================
+    - name: "PHASE 7: SWITCH/EAP IDEMPOTENCY - Run again without changes"
+      block:
+        - name: Keep switch and EAP rules before the re-run
+          set_fact:
+            _switch_rules_before: "{{ _switch_rules }}"
+            _eap_rules_before: "{{ _eap_rules }}"
+
+        - name: Re-run firewall_policies role (no config changes)
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch switch and EAP ACL rules after re-run
+          uri:
+            url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type={{ item }}"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          loop: [1, 2]
+          register: verify_switch_eap_idem
+
+        - name: Extract switch and EAP rules after re-run
+          set_fact:
+            _switch_rules: "{{ verify_switch_eap_idem.results[0].json.result.data | default(verify_switch_eap_idem.results[0].json.data | default([])) }}"
+            _eap_rules: "{{ verify_switch_eap_idem.results[1].json.result.data | default(verify_switch_eap_idem.results[1].json.data | default([])) }}"
+
+        - name: Verify switch and EAP rules are unchanged (full objects, IDs included)
+          assert:
+            that:
+              - _switch_rules | to_json == _switch_rules_before | to_json
+              - _eap_rules | to_json == _eap_rules_before | to_json
+            fail_msg: "Switch or EAP rules changed on re-run (not idempotent)"
+            success_msg: "✓ Switch and EAP idempotency check passed - no changes made"
+
     - name: Display Firewall test results
       debug:
         msg:
@@ -270,3 +426,4 @@
           - "  ✓ UPDATE: Firewall rule renamed successfully"
           - "  ✓ ORDERING: Rules are in correct index order (1, 2, 3)"
           - "  ✓ IDEMPOTENCY: No changes on re-run"
+          - "  ✓ SWITCH/EAP: create, in-place update and idempotency verified on the controller"

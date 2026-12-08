@@ -10,7 +10,7 @@ Offline checks (no controller needed, only Docker) - run before every commit:
 make -C tests check   # or ./tests/check.sh
 ```
 
-Runs `ansible-playbook --syntax-check` for `playbooks/site.yml` and every `tests/playbooks/*.yml`, then the `service/` pytest suite. Takes about a minute.
+Runs `ansible-playbook --syntax-check` for `playbooks/site.yml` and every `tests/playbooks/*.yml`, then the `service/` pytest suite. Takes about a minute. The pytest suite includes `service/tests/test_client.py` (retries, error mapping, paging and login with a stubbed session; no network) and `service/tests/test_config.py` (config file loading and validation).
 
 ```bash
 # Setup isolated test site
@@ -43,7 +43,9 @@ need `ANSIBLE_VAULT_PASSWORD_FILE`). It deletes and recreates the site `Test-Aut
 The controller needs a valid TLS certificate.
 
 What is checked: for each resource type (`e2e/resources.py`) create, update, delete, no-op second plan, stale plan
-(409), drift repair, discard and git commit; token scopes, guards, MCP; and parity with the Ansible role
+(409), drift repair, discard and git commit; an object created directly on the controller shows as a delete and is
+removed; a field changed directly on the controller shows as an update and is restored; token scopes, guards, MCP;
+and parity with the Ansible role
 (`changed=0` after a service apply, and the service has nothing to do after Ansible repairs drift). Results are read
 from the controller by a client independent of `omada_core`.
 
@@ -60,7 +62,7 @@ All tests validate the complete lifecycle: **CREATE** → **UPDATE** → **IDEMP
 | **wireless_ssids** | WiFi SSIDs | SSID creation, security settings, renaming |
 | **wireless_ppsk** | PPSK | PPSK profiles and their keys |
 | **security_ip_groups** | IP Groups | IP group management, adding addresses |
-| **security_firewall** | Firewall Rules | ACL rules, inter-VLAN policies, rule ordering |
+| **security_firewall** | Firewall Rules | Gateway, switch and EAP ACL rules: create, update, ordering, idempotency |
 | **services_multicast** | mDNS Forwarding | Multicast service discovery across VLANs |
 | **nat_port_forward** | Port Forwarding | NAT port forwarding, port changes |
 | **infra_dhcp_reservations** | DHCP Reservations | Manual reservations, IP/name/enabled updates, cleanup |

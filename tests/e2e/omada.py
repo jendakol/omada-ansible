@@ -9,6 +9,8 @@ SITE = "Test-Automation"  # the only site the tests ever create, change or delet
 
 class Controller:
     PORT_FORWARDS = "/setting/transmission/portForwardings"
+    PF_KEYS = ("status", "externalPort", "forwardIp", "forwardPort", "protocol", "dMZ", "from",
+               "interfaceWanPortId", "virtualWanId")
 
     def __init__(self, url, username, password, verify=True):
         self.url = url.rstrip("/")
@@ -88,3 +90,15 @@ class Controller:
 
     def delete_port_forward(self, name):
         self.site("DELETE", f"{self.PORT_FORWARDS}/{self.port_forwards()[name]['id']}")
+
+    def create_port_forward(self, fields):
+        """Create a rule directly on the controller, behind the service's back."""
+        wan = self.site("GET", "/setting/wan/networks")["portUuids"]
+        self.site("POST", self.PORT_FORWARDS, json={
+            "status": True, "dMZ": False, "from": 0, "virtualWanId": [], "interfaceWanPortId": wan, **fields})
+
+    def update_port_forward(self, name, fields):
+        """Change fields of a rule directly on the controller, behind the service's back."""
+        obj = self.port_forwards()[name]
+        body = {"name": name, **{k: obj[k] for k in self.PF_KEYS if k in obj}, **fields}
+        self.site("PUT", f"{self.PORT_FORWARDS}/{obj['id']}", json=body)

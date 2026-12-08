@@ -1,7 +1,7 @@
 import pytest
 
 from harness import Api, controller
-from resources import BASELINE
+from resources import RESOURCES
 
 
 @pytest.fixture(scope="session")
@@ -19,11 +19,13 @@ def api():
 
 @pytest.fixture(autouse=True)
 def baseline(api, ctl):
-    """Every test starts and ends with only the baseline rule, so they can run in any order."""
-    assert sorted(ctl.port_forwards()) == [BASELINE]
+    """Every test starts and ends with only the baseline objects of each resource, so they run in any order."""
+    for res in RESOURCES.values():
+        assert sorted(res.live(ctl)) == sorted(res.baseline)
     yield
     api.ok("POST", "/discard")
-    for rule in api.ok("GET", "/port-forwards"):
-        if rule["name"] != BASELINE:
-            api.ok("DELETE", f"/port-forwards/{rule['name']}")
+    for res in RESOURCES.values():
+        for obj in api.ok("GET", res.path):
+            if obj["name"] not in res.baseline:
+                api.ok("DELETE", f"{res.path}/{obj['name']}")
     api.sync()

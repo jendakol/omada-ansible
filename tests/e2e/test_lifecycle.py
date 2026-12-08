@@ -59,3 +59,21 @@ def test_discard_drops_uncommitted_edit(api, res):
     assert api.plan()["changes"] == []
     assert api.git("status", "--porcelain") == ""
     assert api.commits() == commits
+
+
+def test_object_created_behind_the_service_is_deleted(api, ctl, res):
+    name = res.rogue["name"]
+    res.direct_create(ctl, res.rogue)
+    assert name in res.live(ctl)
+    api.apply(("delete", name))
+    assert name not in res.live(ctl)
+    assert api.plan()["changes"] == []
+
+
+def test_field_changed_behind_the_service_is_restored(api, ctl, res):
+    create(api, res)
+    res.direct_update(ctl, res.name, res.drift)
+    assert fields(res.live(ctl)[res.name], res.drift) == res.drift
+    api.apply(("update", res.name))
+    assert fields(res.live(ctl)[res.name], res.created) == res.created
+    assert api.plan()["changes"] == []
