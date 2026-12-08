@@ -97,6 +97,10 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
 
 ## Development
 
+End-to-end tests against a real controller (throwaway one in Docker): `./tests/e2e.sh`, see
+[`tests/README.md`](../tests/README.md#end-to-end-tests-of-omada-api). A new resource type adds an entry to
+`tests/e2e/resources.py`.
+
 ```bash
 cd service
 python3 -m venv .venv && .venv/bin/pip install -e '.[service,test]'

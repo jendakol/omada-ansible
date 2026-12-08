@@ -26,6 +26,29 @@ Runs `ansible-playbook --syntax-check` for `playbooks/site.yml` and every `tests
 ./tests/cleanup-test-site.sh
 ```
 
+## End-to-end tests of omada-api
+
+```bash
+make -C tests e2e           # or ./tests/e2e.sh
+./tests/e2e.sh --ansible    # plus all playbook tests against the same controller
+./tests/e2e.sh --vault      # against your own controller instead
+```
+
+Needs only Docker. By default a throwaway controller (`mbentley/omada-controller`, override with `OMADA_E2E_IMAGE`)
+is started on its own network with no published ports, set up through the first-run wizard API, and removed at the
+end. It needs about 2 GB of free memory and 1-2 minutes to start. Running it means you accept TP-Link's Terms of Use.
+
+`--vault` uses the credentials in `inventories/test/group_vars/all/vault.yml` (or `OMADA_E2E_VAULT`; encrypted files
+need `ANSIBLE_VAULT_PASSWORD_FILE`). It deletes and recreates the site `Test-Automation` and touches no other site.
+The controller needs a valid TLS certificate.
+
+What is checked: for each resource type (`e2e/resources.py`) create, update, delete, no-op second plan, stale plan
+(409), drift repair, discard and git commit; token scopes, guards, MCP; and parity with the Ansible role
+(`changed=0` after a service apply, and the service has nothing to do after Ansible repairs drift). Results are read
+from the controller by a client independent of `omada_core`.
+
+Not covered: there is no gateway device, so actual traffic forwarding and WAN selection are not tested.
+
 ## Test Coverage
 
 All tests validate the complete lifecycle: **CREATE** → **UPDATE** → **IDEMPOTENCY**

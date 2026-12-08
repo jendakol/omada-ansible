@@ -1,6 +1,6 @@
 # Makefile for Omada Ansible Test Suite
 
-.PHONY: help setup check idempotence test test-all teardown clean test-dhcp test-wireguard test-cleanup
+.PHONY: help check e2e idempotence test test-all test-dhcp test-wireguard test-cleanup
 
 help:
 	@echo "Omada Ansible Test Suite"
@@ -8,7 +8,7 @@ help:
 	@echo "Available targets:"
 	@echo "  make check     - Offline checks (syntax-check + service unit tests, Docker only)"
 	@echo "  make idempotence - Full integration twice; 2nd run must report changed=0"
-	@echo "  make setup     - Start test environment"
+	@echo "  make e2e       - omada-api end-to-end tests with a throwaway controller in Docker"
 	@echo "  make test      - Run all tests"
 	@echo "  make test-01   - Run controller auth test"
 	@echo "  make test-02   - Run VLAN test"
@@ -22,8 +22,6 @@ help:
 	@echo "  make test-wireguard - Run WireGuard test"
 	@echo "  make test-cleanup - Run auto-cleanup test"
 	@echo "  make test-99   - Run full integration test"
-	@echo "  make teardown  - Stop test environment"
-	@echo "  make clean     - Stop and remove all data"
 	@echo ""
 
 check:
@@ -32,8 +30,8 @@ check:
 idempotence:
 	./idempotence.sh
 
-setup:
-	./setup-test-env.sh
+e2e:
+	./e2e.sh
 
 test: test-all
 
@@ -75,12 +73,3 @@ test-cleanup:
 
 test-99:
 	./run-test.sh 99
-
-teardown:
-	./teardown-test-env.sh
-
-clean:
-	./teardown-test-env.sh --clean
-
-logs:
-	docker-compose logs -f omada-controller

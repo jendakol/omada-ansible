@@ -43,6 +43,24 @@ POST /{omadacId}/api/v2/logout
 Response: {"errorCode": 0, "msg": "Success."}
 ```
 
+## First-run setup (fresh controller)
+
+Only used by the E2E tests. `GET /api/info` returns `errorCode: -1611` while starting and `configured: false` until
+the wizard is finished.
+
+```
+POST /{omadacId}/api/v2/anon/local/register
+{"username": "admin-user", "password": "<password>"}
+
+POST /{omadacId}/api/v2/login          (same body; the next call uses its token)
+
+POST /{omadacId}/api/v2/anon/cmd/wizardConfigForLocal
+{"orgName": "Omada Network", "region": "Czechia", "timeZone": "UTC", "language": 1, "expImprove": false,
+ "networkConfig": {"enable": true, "name": "network", "devices": []}}
+```
+
+The wizard response contains the generated device account password.
+
 ## Networks (VLANs)
 
 ### List Networks
