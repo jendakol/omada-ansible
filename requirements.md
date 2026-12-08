@@ -7,7 +7,7 @@
 - Omada controller (6.0) in Docker, accessible via HTTPS API
 - Ansible
   - runs on the local server
-  - login to OC via https://omada.home.jenda.eu
+  - login to OC via https://omada.example.com
 
 ## VLAN
 

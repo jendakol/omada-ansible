@@ -89,7 +89,7 @@
           scenario: "Home"
           deviceAccountSetting:
             username: "device"
-            password: "pfmY5Z1Z!*8zOah@^m1"
+            password: "This-Is-Not-Used-1"  # placeholder, required by the API
           tagIds: []
           supportES: false
           supportL2: true
@@ -97,6 +97,7 @@
         status_code: [200, 201]
         return_content: true
       register: create_site_result
+      failed_when: create_site_result.status not in [200, 201] or (create_site_result.json.errorCode | default(0)) != 0
       when: existing_test_site == ''
 
     - name: Get site ID from existing or created site

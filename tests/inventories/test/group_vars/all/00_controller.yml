@@ -2,7 +2,7 @@
 # Test Controller Configuration
 # Uses production controller with isolated test site
 
-omada_controller_url: "https://omada.home.jenda.eu"
+omada_controller_url: "{{ vault_omada_controller_url | default('https://omada.example.com') }}"  # set in vault.yml
 omada_site: "Test-Automation"  # Isolated test site (will be created)
 omada_username: "{{ vault_omada_username }}"  # Same credentials as production
 omada_password: "{{ vault_omada_password }}"

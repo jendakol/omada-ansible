@@ -5,7 +5,7 @@
 ### ✅ Working Components
 
 1. **Authentication (omada_controller role)**
-   - Successfully connects to controller at https://omada.home.jenda.eu
+   - Successfully connects to controller at https://omada.example.com
    - Retrieves controller ID: `02fad0d0d35bc874f243cd93695c9849`
    - Controller version: `6.0.0.25`
    - Authenticates successfully with API v2
@@ -80,8 +80,8 @@ Network payload attempted:
 ```bash
 docker run --rm --add-host=host.docker.internal:host-gateway \
   -e ANSIBLE_REMOTE_TMP=/tmp -e ANSIBLE_LOCAL_TMP=/tmp \
-  -v /home/jan.kolena/dev/omada-ansible:/ansible \
-  -v /home/jan.kolena/.ansible/vault_pass:/root/vault_pass:ro \
+  -v /path/to/omada-ansible:/ansible \
+  -v $HOME/.ansible/vault_pass:/root/vault_pass:ro \
   -w /ansible quay.io/ansible/ansible-runner \
   ansible-playbook playbooks/site.yml \
   -i inventories/production/hosts.yml \

@@ -173,8 +173,8 @@ Creates the "Test-Automation" site on your controller. Reuses existing site if p
 Tests connect to your production controller but use a separate isolated site:
 
 ```yaml
-# Location: tests/inventories/test/group_vars/all/02_controller.yml
-omada_controller_url: "https://omada.home.jenda.eu"
+# Location: tests/inventories/test/group_vars/all/00_controller.yml
+omada_controller_url: "{{ vault_omada_controller_url }}"  # your controller, set in vault.yml
 omada_site: "Test-Automation"  # Isolated test site
 omada_username: "{{ vault_omada_username }}"
 omada_password: "{{ vault_omada_password }}"
@@ -202,6 +202,7 @@ All test data uses "Test-" prefix for easy identification:
 
 Edit `tests/inventories/test/group_vars/all/00_controller.yml` directly:
 ```yaml
+omada_controller_url: "https://omada.example.com"
 omada_username: "your-username"
 omada_password: "your-password"
 ```
@@ -222,6 +223,7 @@ cat > tests/inventories/test/group_vars/all/vault.yml << 'EOF'
 ---
 # Test Controller Credentials
 # Encrypted values for testing
+vault_omada_controller_url: "https://omada.example.com"
 vault_omada_username: !vault |
           $ANSIBLE_VAULT;1.1;AES256
           <your-encrypted-username>
