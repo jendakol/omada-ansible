@@ -80,7 +80,8 @@ def _client(repo, tmp_path, guards=None, engine_kw=None, app_kw=None):
     conf = Config(inventory_dir=str(repo["inv"]), audit_log=str(tmp_path / "audit.jsonl"), tokens=[
         Token("admin", sha("admin-token"), ["read", "edit", "apply"]),
         Token("viewer", sha("viewer-token"), ["read"]),
-    ], guards={"port_forward": {"allowed_external_ports": ["443", "29", "80"]}, **(guards or {})})
+    ], guards={"port_forward": {"allowed_external_ports": ["443", "29", "80"]}, **(guards or {})},
+        mcp={"allowed_hosts": ["testserver"]})
     eng = Engine(conf.inventory_dir, guards=conf.guards, git=Git(conf.inventory_dir, "omada-api", "a@example.invalid"),
                  client_factory=ctl, **(engine_kw or {}))
     with TestClient(create_app(conf, eng, **(app_kw or {}))) as c:

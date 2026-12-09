@@ -7,6 +7,7 @@ import secrets
 import shutil
 import subprocess
 import sys
+from urllib.parse import urlparse
 
 import yaml
 
@@ -68,6 +69,7 @@ def prepare():
                        "site": SITE, "verify_ssl": creds["verify"]},
         "git": {"enabled": True, "author_name": "omada-api", "author_email": "omada-api@localhost"},
         "guards": {"port_forward": {"allowed_external_ports": ["8080", "8081", "8082", "8083", "8084"]}},
+        "mcp": {"allowed_hosts": [urlparse(os.environ["E2E_SERVICE_URL"]).netloc]},
         "tokens": [{"name": n, "sha256": hashlib.sha256(t.encode()).hexdigest(), "scopes": scopes[n]}
                    for n, t in tokens.items()],
         "audit_log": WORK + "/data/audit.jsonl",

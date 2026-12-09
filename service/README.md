@@ -279,8 +279,9 @@ Every edit, plan and apply (including errors and denied requests) is logged as o
 See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml.example) and
 [`examples/service/omada-api_recreate.sh`](../examples/service/omada-api_recreate.sh).
 
-- Mount the whole git repository of the inventory at the same path, read-write, and run the container as the repo
-  owner (`--user uid:gid`).
+- Mount the git repository of the inventory at the same path, read-write, and run the container as the repo
+  owner (`--user uid:gid`). Mount only that repo, ideally a dedicated one: a compromised service can read and
+  change everything it sees, and inventories hold secrets in clear text.
 - Controller credentials come from the inventory (`00_controller.yml`) unless overridden in `controller:`.
   The service does not render Jinja or decrypt ansible-vault: files encrypted as a whole are skipped, and
   settings that are templates or `!vault` values must be set in `controller:`.
@@ -293,6 +294,10 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
   loaded and at HEAD, controller password) as a second layer. Error messages, audit records and git errors are
   scrubbed the same way. An invalid YAML file is reported by name, line and column only.
 - Bind to `127.0.0.1` (or a private Docker network). Tokens are the only authentication.
+- `/mcp` checks the `Host` header (DNS-rebinding protection): by default only `127.0.0.1`, `localhost` and `[::1]`
+  (any port) are served, anything else gets an error. Clients that reach the service by another name (a reverse
+  proxy, another container) need it listed in `mcp.allowed_hosts` (`name:*` matches any port) and, for browsers,
+  `mcp.allowed_origins`. REST is not affected.
 
 ## Development
 

@@ -11,6 +11,7 @@ from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
+from mcp.server.transport_security import TransportSecuritySettings
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
 from pydantic import BaseModel, Field, ValidationError
@@ -500,8 +501,13 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
             raise ValueError(f"API singletons not registered in the engine: {', '.join(missing)}")
     ops = Ops(engine, conf.audit_log)
     mcp = build_mcp(ops, singletons)
+    # DNS-rebinding protection: only these Host/Origin values are served (loopback unless configured)
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=list(conf.mcp.get("allowed_hosts") or ["127.0.0.1:*", "localhost:*", "[::1]:*"]),
+        allowed_origins=list(conf.mcp.get("allowed_origins") or []))
     mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", stateless_http=True, json_response=True,
-                                      host="0.0.0.0")
+                                      transport_security=security)
 
     @contextlib.asynccontextmanager
     async def lifespan(_: FastAPI) -> Any:

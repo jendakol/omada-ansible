@@ -23,6 +23,7 @@ class Config:
     tokens: list[Token]
     controller: dict[str, Any] = field(default_factory=dict)
     guards: dict[str, Any] = field(default_factory=dict)
+    mcp: dict[str, Any] = field(default_factory=dict)  # allowed_hosts / allowed_origins of /mcp
     git_enabled: bool = True
     git_author_name: str | None = None
     git_author_email: str | None = None
@@ -54,6 +55,7 @@ def load(path: str | None = None) -> Config:
         tokens=tokens,
         controller=raw.get("controller") or {},
         guards=raw.get("guards") or {},
+        mcp=raw.get("mcp") or {},
         git_enabled=bool(git.get("enabled", True)),
         git_author_name=git.get("author_name"),
         git_author_email=git.get("author_email"),
