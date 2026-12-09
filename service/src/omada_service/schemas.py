@@ -45,10 +45,74 @@ class Device(BaseModel):
     description: str | None = None
 
 
+class IpListEntry(BaseModel):
+    ip: str
+    mask: int | str
+    description: str | None = None
+
+
+class IpGroup(BaseModel):
+    """An IP group as stored in the inventory YAML (controller type 0, or 3 with ipv6_addresses)."""
+
+    name: str
+    description: str | None = None
+    devices: list[str] | None = None
+    addresses: list[str] | None = None
+    ip_list: list[IpListEntry] | None = None
+    ipv6_addresses: list[str] | None = None
+
+
+class IpPortGroup(BaseModel):
+    """An IP-Port group as stored in the inventory YAML (controller type 1)."""
+
+    name: str
+    description: str | None = None
+    devices: list[str] | None = None
+    addresses: list[str] | None = None
+    ip_list: list[IpListEntry] | None = None
+    ports: list[int | str] | None = None
+
+
+class FirewallDirection(BaseModel):
+    lan_to_lan: bool | None = None
+    lan_to_wan: bool | None = None
+    wan_in_ids: list[str] | None = None
+    wan_in: list[str] | None = None
+    vpn_in_ids: list[str] | None = None
+    vpn_in: list[str] | None = None
+
+
+class FirewallRule(BaseModel):
+    """A firewall ACL rule as stored in the inventory YAML; (acl_type, name) identifies it."""
+
+    name: str
+    acl_type: str | None = Field(None, description="gateway (default) | switch | eap")
+    action: str | None = None
+    enabled: bool | None = None
+    protocols: list[int | str] | None = None
+    source_type: str | None = None
+    source_vlans: list[int] | None = None
+    source_networks: list[str] | None = None
+    source_ip_groups: list[str] | None = None
+    source_ids: list[str] | None = None
+    destination_type: str | None = None
+    destination_vlans: list[int] | None = None
+    destination_networks: list[str] | None = None
+    destination_ip_groups: list[str] | None = None
+    destination_ids: list[str] | None = None
+    direction: FirewallDirection | None = None
+    bidirectional: bool | None = None
+    enable_logging: bool | None = None
+    binding_type: int | None = None
+    custom_acl_ports: list[Any] | None = None
+    ether_type: dict[str, Any] | None = None
+    mirror: bool | None = None
+
+
 class EditResult(BaseModel):
-    action: Literal["created", "updated", "deleted"]
+    action: Literal["created", "updated", "deleted", "moved"]
     file: str = Field(description="Inventory file that was edited")
-    name: str | None = Field(None, description="Name of the deleted object")
+    name: str | None = Field(None, description="Name of the deleted or moved object")
 
 
 class PortForwardEdit(EditResult):
@@ -57,6 +121,18 @@ class PortForwardEdit(EditResult):
 
 class DeviceEdit(EditResult):
     item: Device | None = Field(None, description="The device after the edit (created/updated)")
+
+
+class IpGroupEdit(EditResult):
+    item: IpGroup | None = Field(None, description="The group after the edit (created/updated)")
+
+
+class FirewallRuleEdit(EditResult):
+    item: FirewallRule | None = Field(None, description="The rule after the edit (created/updated)")
+
+
+class IpPortGroupEdit(EditResult):
+    item: IpPortGroup | None = Field(None, description="The group after the edit (created/updated)")
 
 
 def edit_model(model: type[BaseModel]) -> type[EditResult]:
@@ -82,12 +158,17 @@ class FieldChange(BaseModel):
 
 
 class Change(BaseModel):
-    action: Literal["create", "update", "delete"]
-    resource: str = Field(description="Resource type, e.g. dhcp | port_forward")
-    name: str
-    id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp)")
-    fields: dict[str, FieldChange] | None = Field(None, description="Changed fields (update)")
-    payload: dict[str, Any] | None = Field(None, description="Controller API body (create/update)")
+    action: Literal["create", "update", "delete", "reorder"]
+    resource: str = Field(description="Resource type, e.g. dhcp | ip_groups | ip_port_groups | firewall_acl_rules | "
+                                      "port_forward")
+    name: str = Field(description="Object name; firewall rules: <acl_type>/<name>; reorder: the acl_type")
+    id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp, the groupId "
+                                              "for IP groups)")
+    fields: dict[str, FieldChange] | None = Field(None, description="Changed fields (update); reorder: `order`, the "
+                                                                    "rule names of the type before and after")
+    payload: dict[str, Any] | None = Field(None, description="Controller API body (create/update; group ids of "
+                                                             "groups the same apply creates are `new:<resource>:"
+                                                             "<name>`); reorder: the type and the managed order")
 
 
 class Plan(BaseModel):
@@ -100,6 +181,8 @@ class Plan(BaseModel):
     resources: list[str] = Field(description="Resources in apply order (dependencies first)")
     changes: list[Change]
     violations: list[str] = Field(description="Guard violations; a plan with any cannot be applied")
+    warnings: list[str] = Field(description="Findings worth a look that do not block apply (e.g. a LAN-to-LAN "
+                                            "firewall rule without its EAP/switch counterpart)")
     pending_files: list[str] = Field(description="Uncommitted inventory files the plan includes (none for head)")
 
 
@@ -130,6 +213,9 @@ class Rollback(BaseModel):
     applied: list[Change] = Field(description="Changes the rollback made")
     failed: Change | None = Field(None, description="The rollback change that failed")
     error: str | None = Field(None, description="Why the rollback failed or was not attempted")
+    warnings: list[str] = Field(default_factory=list, description=(
+        "Changes of the failed apply the rollback cannot undo; the status does not cover them (e.g. an IPv6 group "
+        "it created: IPv6 groups are never deleted automatically, remove it by hand)"))
 
 
 class ApplyFailure(Error):

@@ -111,7 +111,7 @@ paths:
   /devices/{name}:
     delete:
       description: |-
-        Remove a device from the inventory; apply deletes its DHCP reservation. Refused while a port forward refers to it.
+        Remove a device from the inventory; apply deletes its DHCP reservation. Refused while a port forward or an IP group refers to it.
 
         Required scope: `edit`.
       operationId: delete_device
@@ -289,6 +289,279 @@ paths:
       - bearer: []
       summary: Discard
       x-required-scope: edit
+  /firewall-rules:
+    get:
+      description: |-
+        Firewall ACL rules as defined in the inventory. Within each `acl_type` the list order is the evaluation order on the controller.
+
+        Required scope: `read`.
+      operationId: list_firewall_rules
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/FirewallRule'
+                title: Response List Firewall Rules
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Firewall Rules
+      x-required-scope: read
+  /firewall-rules/{acl_type}/{name}:
+    delete:
+      description: |-
+        Remove a firewall ACL rule from the inventory; apply deletes it on the controller.
+
+        Required scope: `edit`.
+      operationId: delete_firewall_rule
+      parameters:
+      - in: path
+        name: acl_type
+        required: true
+        schema:
+          enum:
+          - gateway
+          - switch
+          - eap
+          title: Acl Type
+          type: string
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirewallRuleEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Delete Firewall Rule
+      x-required-scope: edit
+    get:
+      description: |-
+        One firewall ACL rule from the inventory.
+
+        Required scope: `read`.
+      operationId: get_firewall_rule
+      parameters:
+      - in: path
+        name: acl_type
+        required: true
+        schema:
+          enum:
+          - gateway
+          - switch
+          - eap
+          title: Acl Type
+          type: string
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirewallRule'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Firewall Rule
+      x-required-scope: read
+    patch:
+      description: |-
+        Create or patch a firewall ACL rule in the inventory (nothing is applied). A rule is identified by `acl_type` and `name` (the same name may exist in each type; the type cannot be changed). Omitted fields stay, `null` removes a field, lists are replaced as a whole. A new rule needs `position`; on an existing rule it moves it. Group names must be IP groups or IP-Port groups of the inventory; VLANs and networks are checked against the controller when planning. `bidirectional: true` and MAC/service/device sources are refused.
+
+        Required scope: `edit`.
+      operationId: set_firewall_rule
+      parameters:
+      - in: path
+        name: acl_type
+        required: true
+        schema:
+          enum:
+          - gateway
+          - switch
+          - eap
+          title: Acl Type
+          type: string
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/FirewallRuleFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirewallRuleEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Firewall Rule
+      x-required-scope: edit
+  /firewall-rules/{acl_type}/{name}/move:
+    post:
+      description: |-
+        Move a rule within its `acl_type` in the inventory (nothing is applied; apply reorders the controller).
+
+        Required scope: `edit`.
+      operationId: move_firewall_rule
+      parameters:
+      - in: path
+        name: acl_type
+        required: true
+        schema:
+          enum:
+          - gateway
+          - switch
+          - eap
+          title: Acl Type
+          type: string
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MoveRequest'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/FirewallRuleEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Move Firewall Rule
+      x-required-scope: edit
   /health:
     get:
       description: Liveness; no token needed.
@@ -303,6 +576,362 @@ paths:
       summary: Health
     servers:
     - url: /
+  /ip-groups:
+    get:
+      description: |-
+        IP groups as defined in the inventory.
+
+        Required scope: `read`.
+      operationId: list_ip_groups
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/IpGroup'
+                title: Response List Ip Groups
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Ip Groups
+      x-required-scope: read
+  /ip-groups/{name}:
+    delete:
+      description: |-
+        Remove an IP group from the inventory; apply deletes it on the controller.
+
+        Required scope: `edit`.
+      operationId: delete_ip_group
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IpGroupEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Delete Ip Group
+      x-required-scope: edit
+    get:
+      description: |-
+        One IP group from the inventory.
+
+        Required scope: `read`.
+      operationId: get_ip_group
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IpGroup'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Ip Group
+      x-required-scope: read
+    patch:
+      description: |-
+        Create or patch an IP group in the inventory (nothing is applied). Omitted fields stay, `null` removes a field; lists are replaced as a whole and their order matters. Members: `devices` (registry names, their ip as /32), `addresses` (IPv4 CIDRs), or `ip_list` (replaces both); `ipv6_addresses` makes an IPv6 group. `description` is write-only on the controller: a change alone is not applied.
+
+        Required scope: `edit`.
+      operationId: set_ip_group
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IpGroupFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IpGroupEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Ip Group
+      x-required-scope: edit
+  /ip-port-groups:
+    get:
+      description: |-
+        IP-Port groups as defined in the inventory.
+
+        Required scope: `read`.
+      operationId: list_ip_port_groups
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/IpPortGroup'
+                title: Response List Ip Port Groups
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Ip Port Groups
+      x-required-scope: read
+  /ip-port-groups/{name}:
+    delete:
+      description: |-
+        Remove an IP-Port group from the inventory; apply deletes it on the controller.
+
+        Required scope: `edit`.
+      operationId: delete_ip_port_group
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IpPortGroupEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Delete Ip Port Group
+      x-required-scope: edit
+    get:
+      description: |-
+        One IP-Port group from the inventory.
+
+        Required scope: `read`.
+      operationId: get_ip_port_group
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IpPortGroup'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Ip Port Group
+      x-required-scope: read
+    patch:
+      description: |-
+        Create or patch an IP-Port group in the inventory (nothing is applied). Omitted fields stay, `null` removes a field; lists are replaced as a whole and their order matters. Members as for IP groups (may be empty), `ports`: numbers or ranges, at least one. `description` is write-only on the controller: a change alone is not applied.
+
+        Required scope: `edit`.
+      operationId: set_ip_port_group
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IpPortGroupFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IpPortGroupEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Ip Port Group
+      x-required-scope: edit
   /pending:
     get:
       description: |-
@@ -692,6 +1321,7 @@ components:
           - create
           - update
           - delete
+          - reorder
           title: Action
           type: string
         fields:
@@ -700,15 +1330,16 @@ components:
               $ref: '#/components/schemas/FieldChange'
             type: object
           - type: 'null'
-          description: Changed fields (update)
+          description: 'Changed fields (update); reorder: `order`, the rule names of the type before and after'
           title: Fields
         id:
           anyOf:
           - type: string
           - type: 'null'
-          description: Controller object id (update/delete; the MAC for dhcp)
+          description: Controller object id (update/delete; the MAC for dhcp, the groupId for IP groups)
           title: Id
         name:
+          description: 'Object name; firewall rules: <acl_type>/<name>; reorder: the acl_type'
           title: Name
           type: string
         payload:
@@ -716,10 +1347,11 @@ components:
           - additionalProperties: true
             type: object
           - type: 'null'
-          description: Controller API body (create/update)
+          description: 'Controller API body (create/update; group ids of groups the same apply creates are `new:<resource>:<name>`);
+            reorder: the type and the managed order'
           title: Payload
         resource:
-          description: Resource type, e.g. dhcp | port_forward
+          description: Resource type, e.g. dhcp | ip_groups | ip_port_groups | firewall_acl_rules | port_forward
           title: Resource
           type: string
       required:
@@ -776,6 +1408,7 @@ components:
           - created
           - updated
           - deleted
+          - moved
           title: Action
           type: string
         file:
@@ -791,7 +1424,7 @@ components:
           anyOf:
           - type: string
           - type: 'null'
-          description: Name of the deleted object
+          description: Name of the deleted or moved object
           title: Name
       required:
       - action
@@ -839,6 +1472,39 @@ components:
           title: Type
       title: DeviceFields
       type: object
+    Direction:
+      additionalProperties: false
+      description: Gateway traffic direction (sent for every type; switch and EAP rules ignore it).
+      properties:
+        lan_to_lan:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Default true
+          title: Lan To Lan
+        lan_to_wan:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'Default false; with lan_to_lan false: a LAN-to-WAN rule (both true is refused for gateway rules)'
+          title: Lan To Wan
+        vpn_in_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Vpn In Ids
+        wan_in_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: WAN port UUIDs (WAN-in rules)
+          title: Wan In Ids
+      title: Direction
+      type: object
     Discarded:
       properties:
         restored:
@@ -864,6 +1530,23 @@ components:
       - detail
       title: Error
       type: object
+    EtherType:
+      additionalProperties: false
+      properties:
+        enable:
+          title: Enable
+          type: boolean
+        value:
+          anyOf:
+          - pattern: ^[0-9A-Fa-f]{4}$
+            type: string
+          - type: 'null'
+          description: 4 hex digits, e.g. 0800; required when enable is true
+          title: Value
+      required:
+      - enable
+      title: EtherType
+      type: object
     FieldChange:
       properties:
         from:
@@ -874,6 +1557,399 @@ components:
       - from
       - to
       title: FieldChange
+      type: object
+    FirewallDirection:
+      properties:
+        lan_to_lan:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Lan To Lan
+        lan_to_wan:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Lan To Wan
+        vpn_in:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Vpn In
+        vpn_in_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Vpn In Ids
+        wan_in:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Wan In
+        wan_in_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Wan In Ids
+      title: FirewallDirection
+      type: object
+    FirewallRule:
+      description: A firewall ACL rule as stored in the inventory YAML; (acl_type, name) identifies it.
+      properties:
+        acl_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: gateway (default) | switch | eap
+          title: Acl Type
+        action:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Action
+        bidirectional:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Bidirectional
+        binding_type:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Binding Type
+        custom_acl_ports:
+          anyOf:
+          - items: {}
+            type: array
+          - type: 'null'
+          title: Custom Acl Ports
+        destination_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Destination Ids
+        destination_ip_groups:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Destination Ip Groups
+        destination_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Destination Networks
+        destination_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Destination Type
+        destination_vlans:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Destination Vlans
+        direction:
+          anyOf:
+          - $ref: '#/components/schemas/FirewallDirection'
+          - type: 'null'
+        enable_logging:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enable Logging
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+        ether_type:
+          anyOf:
+          - additionalProperties: true
+            type: object
+          - type: 'null'
+          title: Ether Type
+        mirror:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Mirror
+        name:
+          title: Name
+          type: string
+        protocols:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: string
+            type: array
+          - type: 'null'
+          title: Protocols
+        source_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Source Ids
+        source_ip_groups:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Source Ip Groups
+        source_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Source Networks
+        source_type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Source Type
+        source_vlans:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Source Vlans
+      required:
+      - name
+      title: FirewallRule
+      type: object
+    FirewallRuleEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/FirewallRule'
+          - type: 'null'
+          description: The rule after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: FirewallRuleEdit
+      type: object
+    FirewallRuleFields:
+      additionalProperties: false
+      description: |-
+        Inventory fields of a firewall ACL rule; omitted = unchanged, null = remove the key. Lists are replaced as a
+        whole. `position` is not stored: it places the rule in the inventory list.
+      properties:
+        action:
+          anyOf:
+          - enum:
+            - allow
+            - accept
+            - permit
+            - deny
+            - drop
+            - reject
+            type: string
+          - type: 'null'
+          description: Default deny
+          title: Action
+        bidirectional:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Only false is accepted (write an explicit reverse rule)
+          title: Bidirectional
+        binding_type:
+          anyOf:
+          - enum:
+            - 0
+            - 1
+            type: integer
+          - type: 'null'
+          description: Switch only; cannot be changed after creation (refused by the controller at apply); 1 needs 
+            custom_acl_ports
+          title: Binding Type
+        custom_acl_ports:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: string
+              - additionalProperties:
+                  anyOf:
+                  - type: integer
+                  - type: number
+                  - type: boolean
+                  - type: string
+                  - type: 'null'
+                type: object
+            type: array
+          - type: 'null'
+          description: Switch only; port ids (strings or numbers) or flat mappings, passed to the controller as they are
+          title: Custom Acl Ports
+        destination_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Destination Ids
+        destination_ip_groups:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Destination Ip Groups
+        destination_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Destination Networks
+        destination_type:
+          anyOf:
+          - enum:
+            - network
+            - ip_group
+            - ip_address_group
+            - ip_port_group
+            - gateway_management
+            type: string
+          - type: 'null'
+          description: 'As source_type, plus gateway_management; omitted on a LAN-to-WAN rule: IPGroup_Any'
+          title: Destination Type
+        destination_vlans:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          title: Destination Vlans
+        direction:
+          anyOf:
+          - $ref: '#/components/schemas/Direction'
+          - type: 'null'
+          description: Replaced as a whole by an edit
+        enable_logging:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: syslog
+          title: Enable Logging
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+        ether_type:
+          anyOf:
+          - $ref: '#/components/schemas/EtherType'
+          - type: 'null'
+          description: Switch only
+        mirror:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'false: no warning when this LAN-to-LAN EAP/switch rule has no counterpart in the other type (default
+            true; never sent)'
+          title: Mirror
+        position:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: "Where the rule goes among the rules of its acl_type (their order is the controller's evaluation order):
+            first, last, before:<name> or after:<name>; required for a new rule, moves an existing one"
+          title: Position
+        protocols:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: string
+            type: array
+          - type: 'null'
+          description: Names (all, tcp, udp, icmp, ...) or IP protocol numbers; default [all]; order is kept
+          title: Protocols
+        source_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Raw group ids (only with ip_address_group/ip_port_group)
+          title: Source Ids
+        source_ip_groups:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Group names of the inventory, all of one kind
+          title: Source Ip Groups
+        source_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Network names (instead of source_vlans)
+          title: Source Networks
+        source_type:
+          anyOf:
+          - enum:
+            - network
+            - ip_group
+            - ip_address_group
+            - ip_port_group
+            type: string
+          - type: 'null'
+          description: 'Default network. ip_group: an IP group or IP-Port group by name; ip_address_group / ip_port_group
+            force the kind'
+          title: Source Type
+        source_vlans:
+          anyOf:
+          - items:
+              type: integer
+            type: array
+          - type: 'null'
+          description: VLAN ids of controller networks (source_type network)
+          title: Source Vlans
+      title: FirewallRuleFields
       type: object
     GitResult:
       properties:
@@ -930,6 +2006,298 @@ components:
       required:
       - status
       title: Health
+      type: object
+    IpEntry:
+      additionalProperties: false
+      properties:
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        ip:
+          description: IPv4 address
+          title: Ip
+          type: string
+        mask:
+          description: Prefix length 1-32
+          title: Mask
+          type: integer
+      required:
+      - ip
+      - mask
+      title: IpEntry
+      type: object
+    IpGroup:
+      description: An IP group as stored in the inventory YAML (controller type 0, or 3 with ipv6_addresses).
+      properties:
+        addresses:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Addresses
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        devices:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Devices
+        ip_list:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/IpListEntry'
+            type: array
+          - type: 'null'
+          title: Ip List
+        ipv6_addresses:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Ipv6 Addresses
+        name:
+          title: Name
+          type: string
+      required:
+      - name
+      title: IpGroup
+      type: object
+    IpGroupEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/IpGroup'
+          - type: 'null'
+          description: The group after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: IpGroupEdit
+      type: object
+    IpGroupFields:
+      additionalProperties: false
+      description: |-
+        Inventory fields of an IP group; omitted = unchanged, null = remove the key. Lists are replaced as a whole
+        and keep their order (the controller compares them in order).
+      properties:
+        addresses:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: IPv4 CIDRs, e.g. '198.51.100.0/24'
+          title: Addresses
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Write-only on the controller: a change alone is not applied'
+          title: Description
+        devices:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Device names from the devices registry (their ip as /32)
+          title: Devices
+        ip_list:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/IpEntry'
+            type: array
+          - type: 'null'
+          description: Explicit entries; replaces devices and addresses
+          title: Ip List
+        ipv6_addresses:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: IPv6 CIDRs; makes an IPv6 group (no IPv4 entries)
+          title: Ipv6 Addresses
+      title: IpGroupFields
+      type: object
+    IpListEntry:
+      properties:
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        ip:
+          title: Ip
+          type: string
+        mask:
+          anyOf:
+          - type: integer
+          - type: string
+          title: Mask
+      required:
+      - ip
+      - mask
+      title: IpListEntry
+      type: object
+    IpPortGroup:
+      description: An IP-Port group as stored in the inventory YAML (controller type 1).
+      properties:
+        addresses:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Addresses
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Description
+        devices:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Devices
+        ip_list:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/IpListEntry'
+            type: array
+          - type: 'null'
+          title: Ip List
+        name:
+          title: Name
+          type: string
+        ports:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: string
+            type: array
+          - type: 'null'
+          title: Ports
+      required:
+      - name
+      title: IpPortGroup
+      type: object
+    IpPortGroupEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/IpPortGroup'
+          - type: 'null'
+          description: The group after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: IpPortGroupEdit
+      type: object
+    IpPortGroupFields:
+      additionalProperties: false
+      description: Inventory fields of an IP-Port group; omitted = unchanged, null = remove the key.
+      properties:
+        addresses:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: IPv4 CIDRs
+          title: Addresses
+        description:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: 'Write-only on the controller: a change alone is not applied'
+          title: Description
+        devices:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Device names from the devices registry (their ip as /32)
+          title: Devices
+        ip_list:
+          anyOf:
+          - items:
+              $ref: '#/components/schemas/IpEntry'
+            type: array
+          - type: 'null'
+          description: Explicit entries; replaces devices and addresses
+          title: Ip List
+        ports:
+          anyOf:
+          - items:
+              anyOf:
+              - type: integer
+              - type: string
+            type: array
+          - type: 'null'
+          description: Ports or ranges ('8000-8080'), at least one; order is kept
+          title: Ports
+      title: IpPortGroupFields
+      type: object
+    MoveRequest:
+      properties:
+        position:
+          description: "Where the rule goes among the rules of its acl_type (their order is the controller's evaluation order):
+            first, last, before:<name> or after:<name>"
+          title: Position
+          type: string
+      required:
+      - position
+      title: MoveRequest
       type: object
     Pending:
       properties:
@@ -993,6 +2361,13 @@ components:
             type: string
           title: Violations
           type: array
+        warnings:
+          description: Findings worth a look that do not block apply (e.g. a LAN-to-LAN firewall rule without its 
+            EAP/switch counterpart)
+          items:
+            type: string
+          title: Warnings
+          type: array
       required:
       - id
       - source
@@ -1001,6 +2376,7 @@ components:
       - resources
       - changes
       - violations
+      - warnings
       - pending_files
       title: Plan
       type: object
@@ -1095,6 +2471,7 @@ components:
           - created
           - updated
           - deleted
+          - moved
           title: Action
           type: string
         file:
@@ -1110,7 +2487,7 @@ components:
           anyOf:
           - type: string
           - type: 'null'
-          description: Name of the deleted object
+          description: Name of the deleted or moved object
           title: Name
       required:
       - action
@@ -1205,6 +2582,13 @@ components:
           - unavailable
           title: Status
           type: string
+        warnings:
+          description: 'Changes of the failed apply the rollback cannot undo; the status does not cover them (e.g. an IPv6
+            group it created: IPv6 groups are never deleted automatically, remove it by hand)'
+          items:
+            type: string
+          title: Warnings
+          type: array
       required:
       - status
       - applied

@@ -20,18 +20,24 @@ from omada_core.changes import ApplyError, InventoryError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git, GitError
 from omada_core.dhcp import DEVICES_KEY as DEV
+from omada_core.firewall import KEY as FW
+from omada_core.ip_groups import IP_KEY as IPG, PORT_KEY as IPPG
 from omada_core.port_forward import INVENTORY_KEY as PF
 from omada_core.secrets import mask
 
 from . import __version__
 from . import config as cfg
 from . import schemas as sch
-from .ops import SINGLETONS, DeviceFields, Ops, PortForwardFields, ScopeError, SingletonApi, current_token
+from .ops import (POSITION, SINGLETONS, AclType, DeviceFields, FirewallRuleFields, IpEntry, IpGroupFields,
+                  IpPortGroupFields, Ops, PortForwardFields, ScopeError, SingletonApi, current_token)
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
-Workflow: change port forwards (set_port_forward / delete_port_forward) or devices and their DHCP
-reservations (set_device / delete_device); this only edits YAML,
-review with pending_changes, then plan, show the plan to the user, and apply(plan_id).
+Workflow: change port forwards (set_port_forward / delete_port_forward), devices and their DHCP
+reservations (set_device / delete_device), IP groups (set_ip_group / delete_ip_group), IP-Port groups
+(set_ip_port_group / delete_ip_port_group) or firewall ACL rules (set_firewall_rule / move_firewall_rule /
+delete_firewall_rule); this only edits YAML,
+review with pending_changes, then plan, show the plan (changes, and warnings, which do not block) to the user, and
+apply(plan_id).
 Apply pushes to the live router and commits the edited files to git; discard_changes reverts edits.
 If an apply fails part way, the objects it touched are rolled back automatically to the inventory at git HEAD (see
 the `rollback` field of the error). `rollback` makes a plan restoring the whole inventory at HEAD by hand: show it,
@@ -178,8 +184,94 @@ def build_mcp(ops: Ops, singletons: list[SingletonApi] = ()) -> MCPServer:  # ty
     @mcp.tool()
     async def delete_device(name: str) -> dict[str, Any]:
         """Remove a device from the inventory (YAML only; apply deletes its DHCP reservation).
-        Refused while a port forward refers to it."""
+        Refused while a port forward or an IP group refers to it."""
         return await run(ops.delete, "delete_device", DEV, name)
+
+    @mcp.tool()
+    async def list_ip_groups() -> list[dict[str, Any]]:
+        """List IP groups (used by firewall ACLs) as defined in the inventory (YAML)."""
+        return await run(ops.list_items, "list_ip_groups", IPG)
+
+    @mcp.tool()
+    async def set_ip_group(name: str, description: str | None = None, devices: list[str] | None = None,
+                           addresses: list[str] | None = None, ip_list: list[IpEntry] | None = None,
+                           ipv6_addresses: list[str] | None = None, remove: list[str] | None = None) -> dict[str, Any]:
+        """Create or update an IP group in the inventory (YAML only, nothing is applied).
+
+        Only the given fields change; lists are replaced as a whole and their order matters. `remove` lists field
+        names to delete. Members: devices (device registry names, resolved to their ip as /32) and addresses (IPv4
+        CIDRs such as 198.51.100.0/24); ip_list (ip, mask, description) replaces both. ipv6_addresses makes an IPv6
+        group (no IPv4 members). At least one member. The controller never returns description, so a description
+        change alone is not applied. Names are unique among IP groups (an IP-Port group may have the same name).
+        """
+        fields = _fields(IpGroupFields, remove, description=description, devices=devices, addresses=addresses,
+                         ip_list=ip_list, ipv6_addresses=ipv6_addresses)
+        return await run(ops.upsert, "set_ip_group", IPG, name, fields)
+
+    @mcp.tool()
+    async def delete_ip_group(name: str) -> dict[str, Any]:
+        """Remove an IP group from the inventory (YAML only; apply deletes it on the controller)."""
+        return await run(ops.delete, "delete_ip_group", IPG, name)
+
+    @mcp.tool()
+    async def list_ip_port_groups() -> list[dict[str, Any]]:
+        """List IP-Port groups (used by firewall ACLs) as defined in the inventory (YAML)."""
+        return await run(ops.list_items, "list_ip_port_groups", IPPG)
+
+    @mcp.tool()
+    async def set_ip_port_group(name: str, description: str | None = None, devices: list[str] | None = None,
+                                addresses: list[str] | None = None, ip_list: list[IpEntry] | None = None,
+                                ports: list[int | str] | None = None,
+                                remove: list[str] | None = None) -> dict[str, Any]:
+        """Create or update an IP-Port group in the inventory (YAML only, nothing is applied).
+
+        Like set_ip_group (without IPv6); ports: port numbers or ranges such as "8000-8080", at least one, order
+        kept. Members (devices/addresses/ip_list) may be empty. Names are unique among IP-Port groups.
+        """
+        fields = _fields(IpPortGroupFields, remove, description=description, devices=devices, addresses=addresses,
+                         ip_list=ip_list, ports=ports)
+        return await run(ops.upsert, "set_ip_port_group", IPPG, name, fields)
+
+    @mcp.tool()
+    async def delete_ip_port_group(name: str) -> dict[str, Any]:
+        """Remove an IP-Port group from the inventory (YAML only; apply deletes it on the controller)."""
+        return await run(ops.delete, "delete_ip_port_group", IPPG, name)
+
+    @mcp.tool()
+    async def list_firewall_rules() -> list[dict[str, Any]]:
+        """List firewall ACL rules as defined in the inventory (YAML). Within each acl_type (gateway, switch, eap)
+        the list order is the evaluation order on the controller."""
+        return await run(ops.list_items, "list_firewall_rules", FW)
+
+    async def set_firewall_rule(**kw: Any) -> dict[str, Any]:
+        acl_type, name, remove = kw.pop("acl_type"), kw.pop("name"), kw.pop("remove", None)
+        return await run(ops.upsert, "set_firewall_rule", FW, name, _fields(FirewallRuleFields, remove, **kw),
+                         acl_type)
+
+    _model_signature(set_firewall_rule, FirewallRuleFields, acl_type=AclType, name=str)
+    mcp.add_tool(set_firewall_rule, name="set_firewall_rule", description="""Create or update a firewall ACL rule in the inventory (YAML only, nothing is applied).
+
+A rule is identified by acl_type (gateway, switch, eap) and name; the same name may exist in each type, and acl_type
+cannot be changed (create the new rule, delete the old one). Only the given fields change; `remove` lists field
+names to delete. A new rule needs `position` (first, last, before:<name>, after:<name>, among the rules of its
+acl_type: their order is the controller's evaluation order); on an existing rule it moves it.
+Sources/destinations: source_type network (source_vlans or source_networks of the controller) or ip_group
+(source_ip_groups: names of IP groups or IP-Port groups of the inventory, one kind per side); destination_type also
+gateway_management; a LAN-to-WAN rule (direction lan_to_wan true, lan_to_lan false) without destination goes to any
+internet address. Gateway LAN-to-LAN rules take networks only. bidirectional true, MAC/service/device types are
+refused. mirror false silences the plan warning about a LAN-to-LAN EAP/switch rule without its counterpart in the
+other type (paired by name without the EAP-/Switch- prefix).""")
+
+    @mcp.tool()
+    async def move_firewall_rule(acl_type: AclType, name: str, position: str) -> dict[str, Any]:
+        """Move a firewall ACL rule within its acl_type in the inventory (YAML only; apply reorders the controller).
+        position: first, last, before:<name> or after:<name> (a rule of the same acl_type)."""
+        return await run(ops.move, "move_firewall_rule", FW, name, position, acl_type)
+
+    @mcp.tool()
+    async def delete_firewall_rule(acl_type: AclType, name: str) -> dict[str, Any]:
+        """Remove a firewall ACL rule from the inventory (YAML only; apply deletes it on the controller)."""
+        return await run(ops.delete, "delete_firewall_rule", FW, name, acl_type)
 
     @mcp.tool()
     async def pending_changes() -> dict[str, Any]:
@@ -245,6 +337,16 @@ def _singleton_tools(mcp: MCPServer, ops: Ops, run: Any, s: SingletonApi) -> Non
         f"Remove the {s.label} from the inventory (YAML only); it is then not configured."))
 
 
+def _model_signature(fn: Any, model: type[BaseModel], **leading: Any) -> None:
+    """MCP tool arguments: `leading` (required), the model's fields (optional) and `remove`."""
+    kw = inspect.Parameter.KEYWORD_ONLY
+    params = [inspect.Parameter(n, kw, annotation=t) for n, t in leading.items()]
+    params += [inspect.Parameter(n, kw, default=None, annotation=Annotated[f.annotation, Field(description=f.description)])
+               for n, f in model.model_fields.items()]
+    params.append(inspect.Parameter("remove", kw, default=None, annotation=list[str] | None))
+    fn.__signature__ = inspect.Signature(params, return_annotation=dict[str, Any])
+
+
 def _fields(model: type[BaseModel], remove: list[str] | None, **given: Any) -> BaseModel:
     """MCP arguments -> patch model: None = unchanged, names in `remove` = delete the key."""
     if set(remove or []) - set(model.model_fields):  # not echoed: input
@@ -300,6 +402,88 @@ def _singleton_routes(api: APIRouter, ops: Ops, s: SingletonApi) -> None:
                                    "`null` removes a field; nested lists are replaced as a whole.", 422))
     api.add_api_route(s.path, reset, methods=["DELETE"], name=f"reset_{s.tool}", response_model=edit,
                       **op("edit", f"Remove the {s.label} from the inventory; it is then not configured.", 404))
+
+
+def _group_routes(api: APIRouter, ops: Ops, path: str, tool: str, key: str, label: str, fields_model: Any,
+                  model: Any, edit: Any, text: str) -> None:
+    """List/get/patch/delete of an IP group list."""
+    plural = f"list_{tool}s"
+
+    def list_() -> list[dict[str, Any]]:
+        return ops.list_items(plural, key)
+
+    def get(name: str) -> dict[str, Any]:
+        for g in ops.list_items(f"get_{tool}", key):
+            if g.get("name") == name:
+                return g
+        raise HTTPException(404, f"{label} not found")
+
+    def patch(name: str, fields: fields_model) -> dict[str, Any]:  # type: ignore[valid-type]
+        return ops.upsert(f"set_{tool}", key, name, fields)
+
+    def delete(name: str) -> dict[str, Any]:
+        return ops.delete(f"delete_{tool}", key, name)
+
+    api.add_api_route(path, list_, methods=["GET"], name=plural, response_model=list[model],
+                      **op("read", f"{label}s as defined in the inventory."))
+    api.add_api_route(path + "/{name:path}", get, methods=["GET"], name=f"get_{tool}", response_model=model,
+                      **op("read", f"One {label} from the inventory.", 404))
+    api.add_api_route(path + "/{name:path}", patch, methods=["PATCH"], name=f"set_{tool}", response_model=edit,
+                      **op("edit", f"Create or patch an {label} in the inventory (nothing is applied). Omitted fields "
+                                   "stay, `null` removes a field; lists are replaced as a whole and their order "
+                                   f"matters. {text} `description` is write-only on the controller: a change alone "
+                                   "is not applied.", 422))
+    api.add_api_route(path + "/{name:path}", delete, methods=["DELETE"], name=f"delete_{tool}", response_model=edit,
+                      **op("edit", f"Remove an {label} from the inventory; apply deletes it on the controller.", 404))
+
+
+class MoveRequest(BaseModel):
+    position: str = Field(description=POSITION)
+
+
+def _firewall_routes(api: APIRouter, ops: Ops) -> None:
+    path = "/firewall-rules/{acl_type}/{name:path}"
+
+    def list_() -> list[dict[str, Any]]:
+        return ops.list_items("list_firewall_rules", FW)
+
+    def get(acl_type: AclType, name: str) -> dict[str, Any]:
+        for r in ops.list_items("get_firewall_rule", FW):
+            if r.get("name") == name and str(r.get("acl_type") or "gateway").lower() == acl_type:
+                return r
+        raise HTTPException(404, "firewall rule not found")
+
+    def patch(acl_type: AclType, name: str, fields: FirewallRuleFields) -> dict[str, Any]:
+        return ops.upsert("set_firewall_rule", FW, name, fields, acl_type)
+
+    def move(acl_type: AclType, name: str, req: MoveRequest) -> dict[str, Any]:
+        return ops.move("move_firewall_rule", FW, name, req.position, acl_type)
+
+    def delete(acl_type: AclType, name: str) -> dict[str, Any]:
+        return ops.delete("delete_firewall_rule", FW, name, acl_type)
+
+    api.add_api_route("/firewall-rules", list_, methods=["GET"], name="list_firewall_rules",
+                      response_model=list[sch.FirewallRule],
+                      **op("read", "Firewall ACL rules as defined in the inventory. Within each `acl_type` the list "
+                                   "order is the evaluation order on the controller."))
+    api.add_api_route(path + "/move", move, methods=["POST"], name="move_firewall_rule",
+                      response_model=sch.FirewallRuleEdit,
+                      **op("edit", "Move a rule within its `acl_type` in the inventory (nothing is applied; apply "
+                                   "reorders the controller).", 404, 422))
+    api.add_api_route(path, get, methods=["GET"], name="get_firewall_rule", response_model=sch.FirewallRule,
+                      **op("read", "One firewall ACL rule from the inventory.", 404))
+    api.add_api_route(path, patch, methods=["PATCH"], name="set_firewall_rule", response_model=sch.FirewallRuleEdit,
+                      **op("edit", "Create or patch a firewall ACL rule in the inventory (nothing is applied). A rule "
+                                   "is identified by `acl_type` and `name` (the same name may exist in each type; the "
+                                   "type cannot be changed). Omitted fields stay, `null` removes a field, lists are "
+                                   "replaced as a whole. A new rule needs `position`; on an existing rule it moves "
+                                   "it. Group names must be IP groups or IP-Port groups of the inventory; VLANs and "
+                                   "networks are checked against the controller when planning. `bidirectional: "
+                                   "true` and MAC/service/device sources are refused.", 422))
+    api.add_api_route(path, delete, methods=["DELETE"], name="delete_firewall_rule",
+                      response_model=sch.FirewallRuleEdit,
+                      **op("edit", "Remove a firewall ACL rule from the inventory; apply deletes it on the "
+                                   "controller.", 404))
 
 
 def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
@@ -399,9 +583,18 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
 
     @api.delete("/devices/{name:path}", response_model=sch.DeviceEdit,
                 **op("edit", "Remove a device from the inventory; apply deletes its DHCP reservation. Refused while "
-                             "a port forward refers to it.", 404, 422))
+                             "a port forward or an IP group refers to it.", 404, 422))
     def delete_device(name: str) -> dict[str, Any]:
         return ops.delete("delete_device", DEV, name)
+
+    _group_routes(api, ops, "/ip-groups", "ip_group", IPG, "IP group", IpGroupFields, sch.IpGroup, sch.IpGroupEdit,
+                  "Members: `devices` (registry names, their ip as /32), `addresses` (IPv4 CIDRs), or `ip_list` "
+                  "(replaces both); `ipv6_addresses` makes an IPv6 group.")
+    _group_routes(api, ops, "/ip-port-groups", "ip_port_group", IPPG, "IP-Port group", IpPortGroupFields,
+                  sch.IpPortGroup, sch.IpPortGroupEdit,
+                  "Members as for IP groups (may be empty), `ports`: numbers or ranges, at least one.")
+
+    _firewall_routes(api, ops)
 
     for s in singletons:
         _singleton_routes(api, ops, s)

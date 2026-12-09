@@ -26,6 +26,6 @@ def baseline(api, ctl):
     api.ok("POST", "/discard")
     for res in RESOURCES.values():
         for obj in api.ok("GET", res.path):
-            if obj["name"] not in res.baseline:
-                api.ok("DELETE", f"{res.path}/{obj['name']}")
+            if res.key(obj) not in res.baseline:
+                api.ok("DELETE", f"{res.path}/{res.key(obj)}")
     api.sync()

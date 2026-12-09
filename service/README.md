@@ -14,8 +14,9 @@ The YAML inventory in git remains the **source of truth**. The API edits the YAM
 formatting), and `apply` pushes it to the controller and commits the edited files. Direct controller edits would be
 wiped by `omada_auto_cleanup` anyway.
 
-Covered resources: **DHCP reservations** (from the device registry) and **port forwarding**. Other resources still
-go through the Ansible roles.
+Covered resources: **DHCP reservations** (from the device registry), **IP / IP-Port groups**, **firewall ACL
+rules** (gateway, switch, EAP; including their order) and **port forwarding**. Other resources still go through the
+Ansible roles.
 
 ## Workflow
 
@@ -24,12 +25,16 @@ set/delete (edit YAML) ─► pending (git diff) ─► plan (live diff, plan_id
                                      └────────── discard (git checkout of edited files)
 ```
 
-- `plan` is read-only. It returns the changes (`create` / `update` with field diffs / `delete`) and guard violations.
+- `plan` is read-only. It returns the changes (`create` / `update` with field diffs / `delete`, and `reorder` of
+  an ACL type with the rule order before and after), guard `violations` (they block apply) and `warnings` (they
+  do not; e.g. a LAN-to-LAN firewall rule without its EAP/switch counterpart).
 - `apply` refuses with **409** when the inventory files or the controller changed since the plan (hash of the
   inventory files + a fresh diff must match), so you always apply exactly what you reviewed.
   Plans expire after 15 minutes.
 - Resources are applied in dependency order (see Apply order below); within a resource port forwards do
-  create/update first, then deletes, and DHCP deletes first (they free IPs), then updates, then creates.
+  create/update first, then deletes, and DHCP deletes first (they free IPs), then updates, then creates; firewall
+  rules are updated, created, then reordered. IP group deletes wait for the deferred delete phase (after the ACL
+  deletes, which run before them).
   The YAML is committed **only after a successful apply**, with
   `git commit --only -- <files>`, so other staged or dirty files in the repo are left alone. It never pushes.
 - Only files edited through the service are committed (and reverted by `discard`). The list survives restarts in
@@ -67,10 +72,14 @@ are the applied changes, the failed one (it may have been written before the err
 an unexpected error (not a failed write), every change of that resource's phase. Only those resources are planned
 against HEAD, and only changes of those objects are applied; a delete only undoes a create of the failed apply.
 Other differences from HEAD stay as they are: hand edits applied but not committed, controller drift, objects
-`omada_auto_cleanup` would remove. If HEAD lacks an inventory key a touched resource reads (e.g. its file was
+`omada_auto_cleanup` would remove. One exception: when the apply touched a firewall rule, HEAD's `reorder` of that
+`acl_type` is applied too (a deleted rule comes back at its HEAD position), which may also move rules the apply
+did not touch; rules of HEAD that are missing on the controller and were not touched are skipped by that reorder. If HEAD lacks an inventory key a touched resource reads (e.g. its file was
 never committed) the rollback is not attempted. The error (502) carries `rollback`: `status` (`success`: the
 touched objects match HEAD; `failed`: they may be partly changed, or the rollback was not attempted; `unavailable`:
-git is disabled), the `applied` and `failed` rollback changes and an `error`. The edits stay in the working copy, so
+git is disabled), the `applied` and `failed` rollback changes, an `error` and `warnings`: changes of the failed
+apply the rollback cannot undo, which `status` does not cover (an IPv6 group it created stays, because IPv6 groups
+are never deleted automatically; remove it by hand). The edits stay in the working copy, so
 fix the cause and apply again, or `discard`. A rollback that fails is reported, not retried, and a rollback plan
 applied by hand that fails is not rolled back again. The HEAD plan of the touched resources is checked against the
 guards; if HEAD violates them the rollback is not attempted (`failed`, with the reason).
@@ -98,7 +107,20 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/devices` | read | device registry from YAML |
 | GET | `/api/v1/devices/{name}` | read | |
 | PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
-| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward refers to the device |
+| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward or an IP group refers to the device |
+| GET | `/api/v1/ip-groups` | read | IP groups from YAML |
+| GET | `/api/v1/ip-groups/{name}` | read | |
+| PATCH | `/api/v1/ip-groups/{name}` | edit | create or patch; `null` removes a key; lists are replaced whole |
+| DELETE | `/api/v1/ip-groups/{name}` | edit | |
+| GET | `/api/v1/ip-port-groups` | read | IP-Port groups from YAML |
+| GET | `/api/v1/ip-port-groups/{name}` | read | |
+| PATCH | `/api/v1/ip-port-groups/{name}` | edit | create or patch |
+| DELETE | `/api/v1/ip-port-groups/{name}` | edit | |
+| GET | `/api/v1/firewall-rules` | read | ACL rules from YAML (per `acl_type` in evaluation order) |
+| GET | `/api/v1/firewall-rules/{acl_type}/{name}` | read | |
+| PATCH | `/api/v1/firewall-rules/{acl_type}/{name}` | edit | create or patch; a new rule needs `position` |
+| POST | `/api/v1/firewall-rules/{acl_type}/{name}/move` | edit | `{"position": "first"}` (or `last`, `before:<name>`, `after:<name>`) |
+| DELETE | `/api/v1/firewall-rules/{acl_type}/{name}` | edit | |
 | GET | `/api/v1/pending` | read | uncommitted inventory diff |
 | POST | `/api/v1/discard` | edit | revert files edited through the service |
 | POST | `/api/v1/plan` | read | |
@@ -115,8 +137,16 @@ while it is stale).
 
 Errors: 401 no or invalid token, 403 missing scope (checked before the body is validated), 404 unknown object or
 plan, 409 stale plan, 422 invalid input or guard, 502 controller error. Error texts never quote request input: a
-422 for the request body lists location and error type only, and messages name the field, not the value.
-Unknown fields are rejected. A name may contain `/`.
+422 for the request body lists location and error type only, and messages name the field, not the value
+(network names and raw group ids that fail the plan are counted, not listed).
+Unknown fields are rejected (the Ansible roles ignore unknown keys in the YAML; the service refuses them in edits
+and in the plan). A name may contain `/`.
+
+Jinja markers (`{{`, `{%`, `{#`) are refused (422) in every value an edit writes (names, scopes, descriptions,
+list items, nested values and keys, REST and MCP alike): Ansible would evaluate them when it loads the inventory.
+Values already in the files (e.g. vault lookups written by hand) are left alone. Strings of fields written without
+quotes (`devices`, `acl_type`, `protocols`, ...) are quoted when YAML 1.1, which Ansible uses, would read them as
+something else (`yes`, `off`, `null`, `~`, `1:20`, `012`, dates, ...).
 
 ```bash
 H="Authorization: Bearer $TOKEN"
@@ -132,7 +162,9 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 ## MCP
 
 Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
-`delete_device`, `pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
+`delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
+`delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
+`pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
 
 ```bash
 claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Authorization: Bearer $TOKEN"
@@ -153,6 +185,79 @@ role:
 - a duplicate MAC or IP, an unknown network or a network without a DHCP range fails the plan (not the edit, so a
   swap can be made in two edits).
 
+## IP groups
+
+`ip_groups` and `ip_port_groups` (`security_ip_groups.yml`) are two resources with the mapping and comparison of
+the `ip_groups` role:
+
+- members: `devices` (registry names, resolved to their `ip` as `/32` with description `Device: <name>`), then
+  `addresses` (IPv4 CIDRs); `ip_list` (`ip`, `mask`, `description`) replaces both. `ipv6_addresses` turns an
+  `ip_groups` entry into an IPv6 group (controller type 3; no IPv4 members). IP-Port groups (type 1) need at least
+  one port (number or `"a-b"` range) and may have no members;
+- a group is identified by (type, name): an IP group and an IP-Port group may share a name;
+- the full request body is compared with the controller's list entry, lists **in order** (reordering members or
+  ports is an update), ints and strings loosely, `null` as missing. `description` is never returned by the
+  controller, so a description-only change is not applied (it is sent with the next real change);
+- when `ip_groups` or `ip_port_groups` is defined, cleanup deletes the unlisted IP and IP-Port groups (both types,
+  as the role); the built-in groups (`IPGroup_Any`, `IPv6Group_Any`, matched by type and exact name) and IPv6 groups are never deleted. A switch between IPv4 and IPv6 is a
+  create of the new type + delete of the old one; the old IPv6 group of a switch back stays (delete it by hand);
+- `ids(client)` maps names to `groupId`s (types 0 then 3, `IPGroup_Any` included) for the ACL resource;
+- validation on edit and plan: unknown device (422, dangling reference), a device without `ip` (the role only warns
+  and skips it), an IP group without members, IP-Port group without ports, invalid CIDR (prefix 1-32 / 1-128) or
+  port, IPv4 mixed with IPv6, names over 64 characters, a name twice in one list, unknown keys. A device that a
+  group lists cannot be deleted, nor can its `ip` be removed.
+
+YAML edits replace changed lists as a whole: the comments on items of a replaced list (`- "1.1.1.1/32"  # dns`)
+are lost; comments elsewhere (above groups, end-of-line comments on unchanged lists, the block after the list)
+stay. A replaced list written as `[a, b]` stays in flow style.
+
+## Firewall ACL rules
+
+`firewall_acl_rules` (`security_firewall.yml`) has the mapping and comparison of the `firewall_policies` role
+(`omada_acl_build`, `omada_acl_diff`, `omada_acl_reorder`; a unit test checks the bodies against the role filter):
+
+- a rule is identified by (`acl_type`, `name`) (`acl_type` defaults to `gateway`): names are unique per type only.
+  REST paths and MCP tools take both; change names in plans are `<acl_type>/<name>`. `acl_type` cannot be changed
+  (create the new rule, delete the old one); a name twice in one type is refused;
+- the **order** within each `acl_type` is the controller's evaluation order. A new rule needs a `position`:
+  `first`, `last`, `before:<name>` or `after:<name>` (a rule of the same type); it decides where the rule goes in
+  the YAML list (`position` itself is not stored). On an existing rule `position` moves it, and so does
+  `move` (`POST .../move`, MCP `move_firewall_rule`). Comment blocks above a rule move with it;
+- the full request body is compared with the controller's rule (fields the controller never returns,
+  `biDirectional`, `ipSec`, `customAclOsws`, `customAclStacks`, are not compared; any other field missing from the
+  controller differs). PUT replaces the whole rule, so an update sends the full body;
+- order: new rules land at the end of their type, so apply updates, creates and then reorders each type that is out
+  of order (`reorder <acl_type>` in the plan, `fields.order` from/to). The reorder uses
+  `POST /cmd/acls/modifyIndex` with the role's slot assignment (the managed rules get their own current slots,
+  sorted, in inventory order; rules the inventory does not list keep theirs) and checks the new order. Deletes
+  (cleanup) wait for the deferred delete phase: after every create, update and reorder, before the IP group
+  deletes. A failed
+  reorder rolls back like a failed write (the touched rules, including the type's order, back to git HEAD);
+- sources and destinations: `network` (`*_vlans` or `*_networks`, resolved against the controller's networks at plan
+  time), `ip_group` (`*_ip_groups`: names of IP groups or IP-Port groups **of the inventory**, one kind per side;
+  `ip_address_group` / `ip_port_group` force the kind when both exist with the name), `gateway_management`
+  (destination). A LAN-to-WAN rule without destination goes to the built-in `IPGroup_Any`. A group created by the
+  same apply is referenced as `new:<resource>:<name>` in the plan and resolved to its id when the rule is written;
+- refused on edit (422): `bidirectional: true` (the controller creates a `<name>_reverse` copy on create only),
+  MAC/service/device types, unknown `acl_type`/`action`/protocol (names or numbers 0-255), gateway LAN-to-LAN rules
+  with IP groups (the role's guard), names containing `_reverse`, IPv6 groups, unknown keys (the role ignores
+  them), a gateway `direction` with both `lan_to_wan` and `lan_to_lan` true (the controller answers -1001;
+  `lan_to_lan` defaults to true and an edit replaces `direction` as a whole, so send both flags),
+  `ether_type` other than `{enable, value}` (`value` 4 hex digits, required when enabled), `binding_type` other
+  than 0/1 or a switch `binding_type: 1` without `custom_acl_ports`, `custom_acl_ports` items other than port ids
+  (strings, numbers) or flat mappings, and `*_ids` (raw group ids) anywhere but with `*_type`
+  `ip_address_group`/`ip_port_group` and no `*_ip_groups` (the only case the role uses them). Raw ids are checked
+  against the controller's groups of that type at plan time. A group a rule names cannot be deleted. An unknown
+  VLAN or network fails the plan (422), before anything is written. Changing `binding_type` of an existing switch
+  rule is not refused on edit: the controller refuses it at apply (-33616) and the rule is rolled back;
+- **mirror warning**: an EAP or switch rule with networks or groups on both sides (LAN-to-LAN) should have a
+  counterpart in the other of the two types, paired by name without a leading `EAP-`/`Switch-`/`Gateway-`
+  (case-insensitive), e.g. `EAP-Allow-X` and `Switch-Allow-X`. A rule without one gives a plan warning (not
+  blocking). `mirror: false` on the rule silences it; `mirror` is never sent to the controller (the role ignores it);
+- cleanup (with `omada_auto_cleanup`, when `firewall_acl_rules` is defined) deletes the rules of every type that
+  the inventory does not list, also the `_reverse` copies; an empty list deletes all rules. When the key is not
+  defined, the controller's rules are left alone and no ACL request is made.
+
 ## Guards
 
 - `guards.port_forward.allowed_external_ports`: enabled rules may only use these external ports. It is checked on
@@ -161,7 +266,8 @@ role:
 - Rules are validated on edit: required fields, ports 1-65535 (ranges ascending), IPv4 address, protocol,
   known `forward_device`, exclusive keys. Plan and the Ansible role apply the same checks.
 - Devices are validated on edit: MAC format, IPv4 address, unique names; see DHCP reservations for the rest.
-- References between inventory lists are checked on edit (see Development): port forward `forward_device` -> devices.
+- References between inventory lists are checked on edit (see Development): port forward `forward_device` -> devices,
+  IP / IP-Port group `devices` -> devices.
 
 ## Audit
 
@@ -192,6 +298,8 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
 
 End-to-end tests against a real controller (throwaway one in Docker): `./tests/e2e.sh`, see
 [`tests/README.md`](../tests/README.md#end-to-end-tests-of-omada-api).
+The personal-data scan of `./tests/check.sh` only covers generic patterns unless the untracked
+`tests/.personal-patterns` exists (own domain, names; see `tests/scan-personal-data.sh`).
 
 Adding a resource type (see `omada_core/resource.py`):
 
@@ -202,10 +310,20 @@ Adding a resource type (see `omada_core/resource.py`):
 - each inventory list the service edits as a `Collection` in `engine.COLLECTIONS`; an edit re-validates every
   resource that reads that list. State its references with `refs=(Ref("<field>", "<target key>"), ...)` and a
   `label` for messages: a field holding a name or a list of names of another collection (device <-> IP group, IP
-  group <-> ACL, PPSK <-> SSID, VLAN <-> ...). The engine then refuses (422) an edit that names an unknown object, a
+  group <-> ACL, PPSK <-> SSID, VLAN <-> ...); `Ref(field, target, also=(...))` when a name may be in any of
+  several lists (ACL groups: `ip_groups` or `ip_port_groups`). The engine then refuses (422) an edit that names an unknown object, a
   delete of an object others still refer to ("device 'x' is still referenced by port forward 'y' (forward_device)")
   and a rename (create the new object, repoint, delete the old one); plan also fails on dangling references that
   came in by hand;
+- a collection whose names are unique only per some field sets `scope` (and `scope_default`): ACLs are keyed by
+  (`acl_type`, `name`). The engine's `upsert`/`delete`/`move` then take `scope`, and the scope of an object
+  cannot be changed. `positioned=True` makes the list order significant: a new object needs `position`
+  (`first`, `last`, `before:<name>`, `after:<name>`, within its scope) and `move` reorders. The YAML edit keeps
+  the comment block above each item with the item;
+- a resource may add non-blocking findings with `warnings(inv) -> list[str]` (offline, from the inventory): they
+  go to the plan's `warnings`, unlike guard `violations`, which block apply. `rollback_leftovers(head_inv,
+  created) -> list[str]` names creates of a failed apply that the automatic rollback cannot undo (IP groups:
+  IPv6 groups); they go to the rollback's `warnings`;
 - an inventory key holding one mapping instead of a list (`multicast_forwarding: {...}`, `wireguard: {...,
   peers: [...]}`) is a `Singleton` in `engine.SINGLETONS` (same options as a `Collection`). The engine reads it
   with `get_object` (secrets masked, `{}` when unset), patches or replaces it with `set_object` (`None` removes a

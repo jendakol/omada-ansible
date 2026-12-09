@@ -10,6 +10,12 @@ SITE = "Test-Automation"  # the only site the tests ever create, change or delet
 class Controller:
     PORT_FORWARDS = "/setting/transmission/portForwardings"
     DHCP = "/setting/service/dhcp"
+    GROUPS = "/setting/profiles/groups"
+    ACLS = "/setting/firewall/acls"
+    ACL_TYPES = {"gateway": 0, "switch": 1, "eap": 2}
+    # never returned by GET, required on every write (PUT replaces the rule)
+    ACL_WRITE_ONLY = {"biDirectional": False, "ipSec": 0, "customAclOsws": [], "customAclStacks": []}
+    ACL_SERVER = ("id", "index", "entryId", "siteId", "resource", "existSyslog", "customAclDevices")
     PF_KEYS = ("status", "externalPort", "forwardIp", "forwardPort", "protocol", "dMZ", "from",
                "interfaceWanPortId", "virtualWanId")
 
@@ -127,3 +133,64 @@ class Controller:
 
     def delete_reservation(self, mac):
         self.site("DELETE", f"{self.DHCP}/{mac}")
+
+    def groups(self, gtype):
+        """IP groups of one type (0 IP, 1 IP-Port, 3 IPv6) by name, without the built-in IPGroup_Any/IPv6Group_Any."""
+        result = self.site("GET", f"{self.GROUPS}/{gtype}?currentPage=1&currentPageSize=1000")
+        return {g["name"]: g for g in result.get("data") or []
+                if g["name"] not in ("IPGroup_Any", "IPv6Group_Any") and not g.get("buildIn")}
+
+    def create_group(self, gtype, fields):
+        extra = {"portList": [], "portType": 0, "portMaskList": []} if gtype == 1 else {}
+        self.site("POST", self.GROUPS, json={"type": gtype, "ipList": [], **extra, **fields})
+
+    def update_group(self, gtype, name, fields):
+        """PATCH replaces the group: send the current members with the changed fields."""
+        obj = self.groups(gtype)[name]
+        body = {k: obj[k] for k in ("name", "type", "ipList", "portList", "portType", "portMaskList") if k in obj}
+        self.site("PATCH", f"{self.GROUPS}/{gtype}/{obj['groupId']}", json={**body, **fields, "resource": 0})
+
+    def delete_group(self, gtype, name):
+        self.site("DELETE", f"{self.GROUPS}/{gtype}/{self.groups(gtype)[name]['groupId']}")
+
+    def acl_list(self, acl_type):
+        """Rules of one ACL type in controller (evaluation) order."""
+        t = self.ACL_TYPES[acl_type]
+        result = self.site("GET", f"{self.ACLS}?currentPage=1&currentPageSize=1000&type={t}")
+        return sorted((r for r in result.get("data") or [] if r["type"] == t), key=lambda r: r["index"])
+
+    def acls(self):
+        """All rules keyed "<acl_type>/<name>" (as the service names them in plans)."""
+        return {f"{a}/{r['name']}": r for a in self.ACL_TYPES for r in self.acl_list(a)}
+
+    def acl_order(self, acl_type):
+        return [r["name"] for r in self.acl_list(acl_type)]
+
+    def create_acl(self, acl_type, fields):
+        """A rule LAN(VLAN 10) -> VLAN 20 created behind the service's back; `fields` override."""
+        nets = {n.get("vlan"): n["id"] for n in self.networks().values()}
+        body = {"type": self.ACL_TYPES[acl_type], "status": True, "policy": 1, "protocols": [6], "sourceType": 0,
+                "sourceIds": [nets[10]], "destinationType": 0, "destinationIds": [nets[20]],
+                "direction": {"wanInIds": [], "vpnInIds": [], "lanToWan": False, "lanToLan": True},
+                "stateMode": 0, "syslog": False, **self.ACL_WRITE_ONLY}
+        if acl_type == "switch":
+            body.update(bindingType=0, customAclPorts=[], etherType={"enable": False})
+        self.site("POST", self.ACLS, json={**body, **fields})
+
+    def update_acl(self, acl_type, name, fields):
+        """Change fields of a rule behind the service's back (full-body PUT, as the web UI does)."""
+        obj = self.acls()[f"{acl_type}/{name}"]
+        body = {k: v for k, v in obj.items() if k not in self.ACL_SERVER}
+        if acl_type != "switch":
+            body.pop("customAclPorts", None)
+        self.site("PUT", f"{self.ACLS}/{obj['id']}", json={**body, **self.ACL_WRITE_ONLY, **fields})
+
+    def delete_acl(self, acl_type, name):
+        self.site("DELETE", f"{self.ACLS}/{self.acls()[f'{acl_type}/{name}']['id']}")
+
+    def reorder_acls(self, acl_type, names):
+        """Put the rules of the type in this order (all of them: a full permutation is always accepted)."""
+        ids = {r["name"]: r["id"] for r in self.acl_list(acl_type)}
+        assert sorted(ids) == sorted(names), (ids, names)
+        self.site("POST", "/cmd/acls/modifyIndex", json={"type": self.ACL_TYPES[acl_type],
+                                                         "indexes": {ids[n]: i + 1 for i, n in enumerate(names)}})

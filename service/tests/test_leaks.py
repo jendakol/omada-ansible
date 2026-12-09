@@ -219,3 +219,53 @@ def test_errors_for_a_new_object_do_not_echo_its_name(sclient):
         assert "nope1" not in r.text and "***" not in r.text, r.text
     r = sclient.patch("/api/v1/port-forwards/web", headers=ADMIN, json={"forward_device": "ghost"})
     assert "port forward 'web'" in r.text  # an existing object is named
+
+
+def test_group_and_firewall_errors_do_not_echo_input(sclient):
+    guess = f"nope1 {PSK} nope2"
+    fw = "/api/v1/firewall-rules/switch/x"
+    cases = [
+        ("/api/v1/ip-groups/x", {"addresses": [guess]}, "set_ip_group"),
+        ("/api/v1/ip-groups/x", {"devices": [guess]}, "set_ip_group"),
+        ("/api/v1/ip-groups/x", {"ip_list": [{"ip": guess, "mask": 32}]}, "set_ip_group"),
+        ("/api/v1/ip-groups/x", {"ipv6_addresses": [guess]}, "set_ip_group"),
+        ("/api/v1/ip-port-groups/x", {"addresses": ["192.0.2.0/24"], "ports": [guess]}, "set_ip_port_group"),
+        (fw, {"position": "last", "protocols": [guess]}, "set_firewall_rule"),
+        (fw, {"position": "last", "source_type": "ip_group", "source_ip_groups": [guess]}, "set_firewall_rule"),
+        (fw, {"position": f"before:{guess}"}, "set_firewall_rule"),
+        (fw, {"position": "last", "source_vlans": [1], "source_ids": [guess]}, "set_firewall_rule"),
+        (fw, {"position": "last", "custom_acl_ports": [[guess]]}, "set_firewall_rule"),
+        (fw, {"position": "last", "ether_type": {"enable": True, "value": guess}}, "set_firewall_rule"),
+        (fw, {"position": "last", "action": guess}, "set_firewall_rule"),
+        (fw, {"position": "last", "source_type": guess}, "set_firewall_rule"),
+    ]
+    for url, body, tool in cases:
+        r = sclient.patch(url, headers=ADMIN, json=body)
+        assert r.status_code == 422, (url, body, r.text)
+        assert "nope1" not in r.text and "***" not in r.text, (body, r.text)
+        args = {"name": "x", **body} | ({"acl_type": "switch"} if tool == "set_firewall_rule" else {})
+        r = mcp(sclient, ADMIN, tool, args)
+        assert r.json()["result"]["isError"], (tool, body, r.text)
+        assert "nope1" not in r.text and "***" not in r.text, (tool, body, r.text)
+    # the name of a new rule or group
+    r = sclient.patch(f"/api/v1/firewall-rules/switch/{guess}", headers=ADMIN,
+                      json={"position": "last", "protocols": [99999]})
+    assert r.status_code == 422 and "(new)" in r.text and "nope1" not in r.text and "***" not in r.text, r.text
+    r = sclient.patch(f"/api/v1/ip-groups/{guess}", headers=ADMIN, json={"description": "no address"})
+    assert r.status_code == 422 and "(new)" in r.text and "nope1" not in r.text and "***" not in r.text, r.text
+
+
+def test_plan_errors_do_not_echo_network_names_or_group_ids(sclient):
+    guess = f"nope1 {PSK} nope2"
+    r = sclient.patch("/api/v1/firewall-rules/switch/x", headers=ADMIN,
+                      json={"position": "last", "source_networks": [guess], "destination_vlans": [1]})
+    assert r.status_code == 200, r.text  # networks are resolved against the controller when planning
+    r = sclient.post("/api/v1/plan", headers=ADMIN)
+    assert r.status_code == 422 and "source network (1) not found" in r.text, r.text
+    assert "nope1" not in r.text and "***" not in r.text, r.text
+    r = sclient.patch("/api/v1/firewall-rules/switch/x", headers=ADMIN,
+                      json={"source_networks": None, "source_type": "ip_address_group", "source_ids": [guess]})
+    assert r.status_code == 200, r.text
+    r = sclient.post("/api/v1/plan", headers=ADMIN)
+    assert r.status_code == 422 and "source_ids: a group id not found" in r.text, r.text
+    assert "nope1" not in r.text and "***" not in r.text, r.text

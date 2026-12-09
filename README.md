@@ -27,7 +27,7 @@ including:
 [`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
 `omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
 change against the live controller and applies it in about a second, committing the edited YAML to git.
-Currently covers port forwarding and DHCP reservations (the device registry). If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
+Currently covers port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
 
 ### What is missing
 
@@ -405,14 +405,32 @@ Configures wireless networks (SSIDs).
 - Guest network settings
 - Hidden SSID support
 
+#### ip_groups
+
+Manages IP groups (type 0), IP-Port groups (type 1) and IPv6 groups (type 3) for firewall rules.
+
+- Groups are keyed by (type, name): an IP group and an IP-Port group may share a name
+- A group is written only when the controller differs (IP list incl. order, masks, entry descriptions, ports);
+  the group `description` is never returned by the controller, so it is sent but not compared
+- Devices from `infra_devices.yml` resolve to /32 entries; invalid groups fail before any write
+- Auto-cleanup removes IP and IP-Port groups missing from the config (not IPv6 groups, not the built-in
+  `IPGroup_Any`; a user group whose name merely ends in `Group_Any` is cleaned up like any other)
+
 #### firewall_policies
 
-Implements firewall ACL rules for network segmentation.
+Implements gateway, switch and EAP firewall ACL rules (`firewall_acl_rules`).
 
-- IoT VLAN isolation
-- Guest network restrictions
-- Inter-VLAN access control
-- WAN access policies
+- Rules are keyed by (acl_type, name): names are unique per ACL type only
+- A rule is written only when the controller differs; the full rule is sent (PUT replaces it). Fields the
+  controller never returns (`biDirectional`, `ipSec`, `customAclOsws`, `customAclStacks`) are not compared
+- Order within each type follows the config (`modifyIndex`); unmanaged rules keep their slots
+- All rules are validated before the first write: unresolved VLANs/groups, ambiguous group names,
+  duplicate (type, name), unsupported `source_type`/`destination_type` and `bidirectional: true` fail the run
+- `bidirectional: true` is refused: the controller creates a `<name>_reverse` copy only on create and never
+  updates it - write the reverse rule explicitly
+- `mirror` is read only by the omada-api service; the role ignores it (and any other unknown key; the service
+  refuses unknown keys)
+- Both roles append every write to the fact `omada_writes` (the tests use it to check idempotence)
 
 #### port_forward
 
@@ -494,13 +512,17 @@ ssids:
 **Firewall Rules** (`security_firewall.yml`):
 
 ```yaml
-firewall_policies:
-  - name: "block-iot-to-trusted"
+firewall_acl_rules:
+  - name: "Block-IoT-to-Trusted"
+    acl_type: gateway        # gateway | switch | eap
+    action: deny
     enabled: true
-    action: drop
-    protocol: all
-    source_network: "IoT"
-    dest_network: "Trusted"
+    protocols: [all]
+    source_type: network
+    source_vlans: [20]       # IoT
+    destination_type: network
+    destination_vlans: [10]  # Trusted
+    direction: {lan_to_lan: true, lan_to_wan: false}
 ```
 
 **Port Forwarding** (`nat_port_forward.yml`):

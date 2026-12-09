@@ -17,7 +17,7 @@ class DanglingReference(InventoryError):
 class Change:
     """One planned controller operation."""
 
-    action: Literal["create", "update", "delete"]
+    action: Literal["create", "update", "delete", "reorder"]  # reorder: `fields` holds the order (from/to)
     resource: str
     name: str
     id: str | None = None
@@ -66,4 +66,5 @@ class ApplyError(OmadaError):
             return text
         done = ", ".join(f"{c['action']} {c['name']}" for c in rb["applied"]) or "nothing"
         text += f"; rollback to git HEAD: {rb['status']} (rolled back: {done})"
-        return text + (f": {rb['error']}" if rb["error"] else "")
+        text += f": {rb['error']}" if rb["error"] else ""
+        return text + "".join(f"; warning: {w}" for w in rb.get("warnings") or [])

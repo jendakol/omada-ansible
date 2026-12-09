@@ -45,14 +45,34 @@ The controller needs a valid TLS certificate.
 What is checked: for each resource type (`e2e/resources.py`) create, update, delete, no-op second plan, stale plan
 (409), drift repair, discard and git commit; an object created directly on the controller shows as a delete and is
 removed; a field changed directly on the controller shows as an update and is restored; token scopes, guards, MCP;
-DHCP IP changes and two devices swapping IPs; a manual rollback to the committed state (drift repaired, working copy and commits untouched; the automatic rollback after a failed apply is covered by the unit tests only, as there is no reliable way to make the real controller refuse a write); and parity with the Ansible roles `port_forward` and `dhcp_reservations`
-(`changed=0` after a service apply, and the service has nothing to do after Ansible repairs drift). Results are read
-from the controller by a client independent of `omada_core`.
+DHCP IP changes and two devices swapping IPs; IP groups: members from the device registry (order, a device IP
+change updates every group listing it), validation, an IPv4 -> IPv6 switch, the same name as IP and IP-Port group
+(each type is a resource of its own in `e2e/resources.py`); firewall rules (named `<acl_type>/<name>` in the
+scenarios): order (new rules at each position form, a move, order drift and a rule created behind the service
+between managed ones), a rule using a group created by the same apply, the same name in two ACL types, validation
+(no position, `bidirectional`, MAC type, unknown group or VLAN, gateway LAN-to-LAN with groups, deleting a used
+group), and the automatic rollback after a write the controller refuses (the same network on both sides of a
+gateway LAN-to-LAN rule, -33750); a manual rollback to the committed state (drift repaired, working copy and commits
+untouched; other automatic rollback cases, e.g. a failed reorder, are covered by the unit tests); and parity with the
+Ansible roles `port_forward`, `dhcp_reservations`, `ip_groups` and `firewall_policies` (`changed=0` after a service
+apply, including the ACL order and forced group kinds, and the service has nothing to do after Ansible repairs drift:
+a deleted rule, a changed rule and a reversed order). Results are read from the controller by a client independent
+of `omada_core`.
 
 The networks for the DHCP reservations are created by the `vlans` role before the service tests (the service does
 not manage VLANs yet).
 
 Not covered: there is no gateway device, so actual traffic forwarding and WAN selection are not tested.
+
+Known gaps:
+
+- The personal-data scan in `tests/check.sh` (`tests/scan-personal-data.sh`) checks generic patterns only unless
+  the untracked `tests/.personal-patterns` (one regex per line: own domain, names, ...) exists; without it the
+  own-strings part is a no-op.
+- The service refuses unknown keys in the YAML (edits and plan), the Ansible roles ignore them; parity tests use
+  inventories without unknown keys.
+- Changing `binding_type` of an existing switch rule is not refused on edit: the controller refuses it at apply
+  (-33616) and the automatic rollback restores the rule (needs no switch; not in e2e).
 
 ## Test Coverage
 
@@ -64,8 +84,8 @@ All tests validate the complete lifecycle: **CREATE** → **UPDATE** → **IDEMP
 | **infra_networks** | VLANs & DHCP | Network creation, DHCP auto-generation from devices |
 | **wireless_ssids** | WiFi SSIDs | SSID creation, security settings, renaming |
 | **wireless_ppsk** | PPSK | PPSK profiles and their keys |
-| **security_ip_groups** | IP Groups | IP group management, adding addresses |
-| **security_firewall** | Firewall Rules | Gateway, switch and EAP ACL rules: create, update, ordering, idempotency |
+| **security_ip_groups** | IP Groups | Create/update, no writes on re-run, drift repair of each compared field (IP, mask, entry description, order, extra entry, ports, port order), same name as IP and IP-Port group, IPv6 group, refusals before any write |
+| **security_firewall** | Firewall Rules | Gateway, switch and EAP rules: create, update, ordering, no writes on re-run, drift repair of each compared field (incl. omitted `stateMode`/direction keys), reorder around an unmanaged rule created via the API, same rule name in several ACL types, group name collisions, refusals (`bidirectional: true`, MAC type, ambiguous group, duplicate) |
 | **services_multicast** | mDNS Forwarding | Multicast service discovery across VLANs |
 | **nat_port_forward** | Port Forwarding | NAT port forwarding, port changes |
 | **infra_dhcp_reservations** | DHCP Reservations | Manual reservations, IP/name/enabled updates, cleanup |
@@ -143,6 +163,10 @@ Each test verifies the complete resource lifecycle:
    - Modifies existing configuration
    - Re-runs role with updated config
    - Verifies changes were applied
+
+Idempotence of `ip_groups` and `firewall_policies` is checked by write count, not by comparing objects: both roles
+append every POST/PUT/PATCH/modifyIndex/DELETE to the fact `omada_writes`; the tests reset it, re-run the role and
+assert it is empty (`99_test_full_integration.yml` does the same after a full run).
 
 3. **ORDERING Phase** (firewall only)
    - Creates multiple rules in specific order

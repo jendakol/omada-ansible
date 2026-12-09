@@ -65,7 +65,8 @@ def test_plan_and_apply_span_resources(repo, registry):
     e = engine(repo, in_sync())
     e.upsert("port_forward_rules", "web", {"forward_port": "8443"})
     plan = e.plan()
-    assert plan["resources"] == ["dhcp", "port_forward", "second"]
+    assert plan["resources"] == ["dhcp", "ip_groups", "ip_port_groups", "firewall_acl_rules", "port_forward",
+                                 "second"]
     assert [(c["resource"], c["action"], c["name"]) for c in plan["changes"]] == \
         [("port_forward", "update", "web"), ("second", "create", "nas")]
     e.apply(plan["id"])

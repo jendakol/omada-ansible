@@ -3,6 +3,8 @@ import copy
 import itertools
 
 from omada_core import dhcp
+from omada_core import firewall as fw
+from omada_core import ip_groups as ipg
 from omada_core import port_forward as pf
 from omada_core.client import OmadaError
 
@@ -15,9 +17,10 @@ WAN_RESULT = {
 
 
 NETWORKS = [
-    {"id": "net-lan", "name": "LAN(Default)", "dhcpSettings": {"ipRangeStart": 3221225985, "ipRangeEnd": 3221226238}},
-    {"id": "net-iot", "name": "IoT", "dhcpSettings": {"ipRangeStart": 3325256705, "ipRangeEnd": 3325256958}},
-    {"id": "net-off", "name": "Guest", "dhcpSettings": {"enable": False}},
+    {"id": "net-lan", "name": "LAN(Default)", "vlan": 1,
+     "dhcpSettings": {"ipRangeStart": 3221225985, "ipRangeEnd": 3221226238}},
+    {"id": "net-iot", "name": "IoT", "vlan": 20, "dhcpSettings": {"ipRangeStart": 3325256705, "ipRangeEnd": 3325256958}},
+    {"id": "net-off", "name": "Guest", "vlan": 30, "dhcpSettings": {"enable": False}},
 ]
 
 
@@ -36,9 +39,71 @@ def live_rule(name, ext, ip="192.0.2.10", fwd=None, proto=1, wans=(WAN2,), obj_i
     }
 
 
+BUILT_IN_GROUPS = [
+    {"groupId": "g-any", "site": "site-1", "name": "IPGroup_Any", "type": 0, "resource": 0, "count": 1,
+     "ipList": [{"ip": "0.0.0.0", "mask": 0, "description": ""}]},
+    {"groupId": "BI-IPv6Group_Any", "name": "IPv6Group_Any", "type": 3, "resource": 1, "buildIn": True,
+     "ipv6List": [{"ip": "::", "prefix": 0}]},
+]
+
+
+def stored_group(body, group_id):
+    """A group as the list endpoint returns it: no description, nulls or ipList `key`; ints; count recomputed."""
+    obj = {k: copy.deepcopy(v) for k, v in body.items()
+           if v is not None and k not in ("description", "count", "resource")}
+    for e in obj.get("ipList") or []:
+        e.pop("key", None)
+        e["mask"] = int(e["mask"])
+    for e in obj.get("ipv6List") or []:
+        e["prefix"] = int(e["prefix"])
+    if "portList" in obj:
+        obj["portList"] = [str(p) for p in obj["portList"]]
+    obj["type"] = int(obj["type"])
+    count = len(obj.get("ipList") or []) + len(obj.get("ipv6List") or []) + len(obj.get("portList") or [])
+    return dict(obj, groupId=group_id, site="site-1", resource=0, count=count)
+
+
+def live_group(name, ips=(), ports=None, group_type=None, group_id=None):
+    """`ips`: (ip, mask, description) tuples."""
+    body = {"name": name, "type": group_type if group_type is not None else (0 if ports is None else 1),
+            "ipList": [{"ip": ip, "mask": m, "description": d} for ip, m, d in ips]}
+    if ports is not None:
+        body.update(portList=list(ports), portType=0, portMaskList=[])
+    return stored_group(body, group_id or "g-" + name)
+
+
+def stored_acl(body, acl_id, index):
+    """An ACL as the list endpoint returns it (probe on 6.3): write-only fields dropped, ids and computed fields
+    added, ints; what was not sent is not returned (direction, stateMode)."""
+    obj = {k: copy.deepcopy(v) for k, v in body.items() if k not in fw.WRITE_ONLY}
+    for k in ("type", "policy", "sourceType", "destinationType"):
+        obj[k] = int(obj[k])
+    obj.setdefault("syslog", False)
+    obj.setdefault("customAclPorts", [])
+    return dict(obj, id=acl_id, index=index, entryId=1000 + index, resource=0, siteId="site-1",
+                existSyslog=obj["syslog"], customAclDevices=[])
+
+
+def live_acl(name, acl_type, index, acl_id=None, **fields):
+    """A switch/EAP/gateway rule net-lan -> net-iot (allow all), changed by `fields`."""
+    t = fw.ACL_TYPES[acl_type]
+    body = {"name": name, "type": t, "status": True, "policy": 1, "protocols": [256], "sourceType": 0,
+            "sourceIds": ["net-lan"], "destinationType": 0, "destinationIds": ["net-iot"],
+            "direction": {"wanInIds": [], "vpnInIds": [], "lanToWan": False, "lanToLan": True}, "stateMode": 0,
+            "syslog": False}
+    if t == 1:
+        body.update(bindingType=0, customAclPorts=[], etherType={"enable": False})
+    return stored_acl({**body, **fields}, acl_id or f"acl-{acl_type}-{name}", index)
+
+
 class FakeController:
-    def __init__(self, rules=None, reservations=None, networks=NETWORKS):
+    def __init__(self, rules=None, reservations=None, networks=NETWORKS, groups=None, acls=None):
         self.rules = [copy.deepcopy(r) for r in rules or []]
+        self.acls = [copy.deepcopy(a) for a in acls or []]
+        self.fail_acls = set()  # (method, rule name), ("REORDER", type) of ACL writes that fail
+        self.ignore_reorder = False  # modifyIndex answers success but changes nothing
+        self.groups = copy.deepcopy(BUILT_IN_GROUPS) + [copy.deepcopy(g) for g in groups or []]
+        self.fail_groups = set()  # (method, type, name) of group writes that fail
         self.reservations = [copy.deepcopy(r) for r in reservations or []]
         self.networks = copy.deepcopy(networks)
         self.fail = set()  # (method, MAC) of DHCP writes that fail
@@ -71,6 +136,10 @@ class FakeController:
             return copy.deepcopy(WAN_RESULT)
         if path.startswith(dhcp.PATH):
             return self._dhcp(method, path, json)
+        if path.startswith(ipg.PATH):
+            return self._group(method, path, json)
+        if path.startswith(fw.PATH) or path == fw.REORDER_PATH:
+            return self._acl(method, path, json, params)
         if method != "GET":
             rule = json["name"] if method == "POST" else next(r["name"] for r in self.rules if r["id"] == path.rsplit("/", 1)[1])
             if (method, rule) in self.fail_rules:
@@ -109,4 +178,108 @@ class FakeController:
             return None
         obj = {k: v for k, v in body.items() if k not in ("ipStart", "ipEnd")}
         self.reservations = others + [dict(obj, id="r-" + mac, netName=body["netId"])]
+        return None
+
+    def _group(self, method, path, body):
+        """Like the controller (6.3): `?type=` is ignored, the path filters; errors as probed."""
+        parts = path[len(ipg.PATH):].strip("/").split("/")
+        if method == "GET":
+            assert len(parts) == 1 and parts[0], "list groups by /{type}"
+            return {"data": copy.deepcopy([g for g in self.groups if g["type"] == int(parts[0])])}
+        if method == "POST":
+            gtype, obj = int(body["type"]), None
+        else:
+            gtype = int(parts[0])
+            obj = next(g for g in self.groups if g["groupId"] == parts[1] and g["type"] == gtype)
+        name = body["name"] if body else obj["name"]
+        if (method, gtype, name) in self.fail_groups:
+            raise OmadaError(f"{method} {ipg.PATH}: boom", 200, -1)
+        if obj is not None and obj["name"] == "IPGroup_Any":
+            raise OmadaError(f"{method} {ipg.PATH}: Default IpGroup not allowed to be edited.", 200, -33729)
+        if method == "DELETE":
+            in_use = [a for a in self.acls for side in ("source", "destination")
+                      if a[side + "Type"] == fw.ACL_GROUP_TYPE.get(gtype) and obj["groupId"] in a[side + "Ids"]]
+            if in_use:
+                code, what = (-33717, "IP group") if gtype == 0 else (-33718, "IP-Port group")
+                raise OmadaError(f"{method} {ipg.PATH}: This {what} has been used in the ACL rule.", 200, code)
+            self.groups.remove(obj)
+            return None
+        if gtype == 0 and not body.get("ipList"):
+            raise OmadaError(f"{method} {ipg.PATH}: The ipList of group should not be empty.", 200, -1001)
+        if gtype == 1 and not body.get("portList"):
+            raise OmadaError(f"{method} {ipg.PATH}: The port list of IPPortGroup should not be empty.", 200, -1001)
+        if any(g is not obj and g["type"] == gtype and g["name"] == name for g in self.groups):
+            raise OmadaError(f"{method} {ipg.PATH}: This group name already exists.", 200, -33702)
+        if method == "POST":
+            group_id = f"g-new-{next(self._ids)}"
+            self.groups.append(stored_group(body, group_id))
+            return group_id
+        self.groups[self.groups.index(obj)] = stored_group(body, obj["groupId"])
+        return None
+
+    def _acl_err(self, method, msg, code):
+        raise OmadaError(f"{method} {fw.PATH}: {msg}", 200, code)
+
+    def _acl(self, method, path, body, params):
+        """ACLs as probed on 6.3: indexes 1-based per type, new rules last, compacted after a delete; POST returns
+        null; PUT replaces (index kept); modifyIndex takes only a permutation of the listed rules' own slots."""
+        if path == fw.REORDER_PATH:
+            t = int(body["type"])
+            if ("REORDER", t) in self.fail_acls:
+                self._acl_err(method, "boom", -1)
+            mine = {a["id"]: a for a in self.acls if a["type"] == t}
+            try:
+                new = {i: int(v) for i, v in body["indexes"].items()}
+            except (TypeError, ValueError):
+                new = None
+            if new is None or any(i not in mine for i in new) or \
+                    sorted(new.values()) != sorted(mine[i]["index"] for i in new):
+                self._acl_err(method, "Invalid request parameters.", -1001)
+            if not self.ignore_reorder:
+                for i, v in new.items():
+                    mine[i]["index"] = v
+            return None
+        if method == "GET":
+            t = int(params["type"])
+            data = sorted((a for a in self.acls if a["type"] == t), key=lambda a: a["index"])
+            return {"data": copy.deepcopy(data), "totalRows": len(data)}
+        obj = None
+        if method != "POST":
+            obj = next((a for a in self.acls if a["id"] == path.rsplit("/", 1)[1]), None)
+            if obj is None:
+                self._acl_err(method, "not found", -1001)
+        name = body["name"] if body else obj["name"]
+        if (method, name) in self.fail_acls:
+            self._acl_err(method, "boom", -1)
+        if method == "DELETE":
+            self.acls.remove(obj)
+            for i, a in enumerate(sorted((a for a in self.acls if a["type"] == obj["type"]), key=lambda a: a["index"])):
+                a["index"] = i + 1
+            return None
+        t = int(body["type"])
+        if "_reverse" in name:
+            self._acl_err(method, "'_reverse' cannot be used, it is a reserved keyword.", -33607)
+        if body.get("biDirectional") is True and t == 2:
+            self._acl_err(method, "Invalid request parameters.", -1001)
+        d = body.get("direction")
+        if t == 0 and (d is None or (d.get("lanToLan") and d.get("lanToWan"))):
+            self._acl_err(method, "Invalid request parameters.", -1001)
+        for side in ("source", "destination"):
+            kind, ids = int(body[side + "Type"]), body[side + "Ids"]
+            known = ({n["id"] for n in self.networks} if kind == 0 else
+                     {g["groupId"] for g in self.groups if g["type"] == {1: 0, 2: 1}[kind]} if kind in (1, 2) else
+                     set() if kind == 5 else None)
+            if known is None:
+                self._acl_err(method, "Invalid request parameters.", -1001)
+            if any(i not in known for i in ids):
+                self._acl_err(method, "Source or Destination entry does not exist.", -33603)
+        if any(a is not obj and a["type"] == t and a["name"] == name for a in self.acls):
+            self._acl_err(method, "This name already exists in this site.", -33006)
+        if method == "PUT":
+            if t == 1 and body.get("bindingType") != obj.get("bindingType"):
+                self._acl_err(method, "The binding type cannot be modified.", -33616)
+            self.acls[self.acls.index(obj)] = stored_acl(body, obj["id"], obj["index"])
+            return None
+        index = 1 + sum(a["type"] == t for a in self.acls)
+        self.acls.append(stored_acl(body, f"acl-new-{next(self._ids)}", index))
         return None

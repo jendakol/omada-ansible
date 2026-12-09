@@ -1,4 +1,4 @@
-"""Authentication, guards, port-forward and DHCP specifics, and the MCP endpoint."""
+"""Authentication, guards, port-forward, DHCP, IP group and firewall specifics, and the MCP endpoint."""
 import asyncio
 import json
 
@@ -48,7 +48,8 @@ def test_devices_swap_reserved_ips(api, ctl):
         assert status == 422, "two devices with one IP must not be planned"
         api.ok("PATCH", "/devices/test-wired-device", {"ip": wired})
         api.apply(("create", "test-device-2"), ("delete", "test-device-2"),
-                  ("create", "test-wired-device"), ("delete", "test-wired-device"))
+                  ("create", "test-wired-device"), ("delete", "test-wired-device"),
+                  ("update", "Test-Group-1"), ("update", "Test-IP-Port-Group"))  # groups listing test-device-2
         live = reservations(ctl)
         assert (live["test-device-2"]["ip"], live["test-wired-device"]["ip"]) == (ip2, wired)
 
@@ -59,6 +60,142 @@ def test_devices_swap_reserved_ips(api, ctl):
 def test_device_with_port_forward_cannot_be_deleted(api):
     status, body = api.request("DELETE", "/devices/test-device-1")
     assert status == 422 and "test-device-1" in body["detail"]
+
+
+def test_ip_group_members_follow_the_device_registry(api, ctl):
+    api.ok("PATCH", "/ip-groups/e2e-dev", {"devices": ["test-device-2", "test-wired-device"]})
+    api.ok("PATCH", "/ip-port-groups/e2e-dev", {"devices": ["test-device-2"], "ports": [22, "8000-8010"]})
+    api.apply(("create", "e2e-dev"), ("create", "e2e-dev"))
+    assert [e["ip"] for e in ctl.groups(0)["e2e-dev"]["ipList"]] == ["192.168.10.101", "192.168.10.50"]
+    assert ctl.groups(1)["e2e-dev"]["portList"] == ["22", "8000-8010"]
+
+    api.ok("PATCH", "/ip-groups/e2e-dev", {"devices": ["test-wired-device", "test-device-2"]})  # order counts
+    api.apply(("update", "e2e-dev"))
+    assert [e["ip"] for e in ctl.groups(0)["e2e-dev"]["ipList"]] == ["192.168.10.50", "192.168.10.101"]
+
+    # a device IP change moves its reservation and updates every group that lists the device
+    def move(ip):
+        api.ok("PATCH", "/devices/test-device-2", {"ip": ip})
+        api.apply(("create", "test-device-2"), ("delete", "test-device-2"), ("update", "e2e-dev"),
+                  ("update", "e2e-dev"), ("update", "Test-Group-1"), ("update", "Test-IP-Port-Group"))
+        assert ctl.groups(1)["e2e-dev"]["ipList"][0]["ip"] == ip
+
+    move("192.168.10.102")
+    move("192.168.10.101")  # back: applied edits are committed
+
+
+def test_ip_group_validation(api, ctl):
+    for path, body in (("/ip-groups/e2e-bad", {"devices": ["no-such-device"]}),
+                       ("/ip-groups/e2e-bad", {"devices": []}),
+                       ("/ip-groups/e2e-bad", {"addresses": ["192.168.30.1"]}),
+                       ("/ip-port-groups/e2e-bad", {"addresses": ["192.168.30.1/32"]}),
+                       ("/ip-port-groups/e2e-bad", {"ports": [70000]})):
+        status, _ = api.request("PATCH", path, body)
+        assert status == 422, (path, body)
+    status, body = api.request("DELETE", "/devices/test-device-2")
+    assert status == 422 and "IP group 'Test-Group-1'" in body["detail"]
+    assert api.plan()["changes"] == []
+
+
+def test_ip_group_switch_to_ipv6(api, ctl):
+    api.ok("PATCH", "/ip-groups/e2e-v6", {"addresses": ["192.168.30.5/32"]})
+    api.apply(("create", "e2e-v6"))
+    api.ok("PATCH", "/ip-groups/e2e-v6", {"addresses": None, "ipv6_addresses": ["2001:db8::5/128"]})
+    api.apply(("create", "e2e-v6"), ("delete", "e2e-v6"))
+    assert "e2e-v6" not in ctl.groups(0)
+    assert ctl.groups(3)["e2e-v6"]["ipv6List"] == [{"ip": "2001:db8::5", "prefix": 128, "description": ""}]
+    assert api.plan()["changes"] == []
+    # IPv6 groups are never deleted by cleanup (as the role): remove it by hand
+    api.ok("DELETE", "/ip-groups/e2e-v6")
+    assert api.plan()["changes"] == []
+    ctl.delete_group(3, "e2e-v6")
+
+
+def test_firewall_order_follows_the_inventory(api, ctl):
+    base = ctl.acl_order("gateway")  # Test-Allow-Rule, Test-Gateway-LAN-WAN-IP-Port-Group
+    rule = {"action": "deny", "source_vlans": [20], "destination_vlans": [10], "mirror": False}
+    api.ok("PATCH", "/firewall-rules/gateway/e2e-first", dict(rule, position="first",
+                                                             direction={"lan_to_lan": True, "lan_to_wan": False}))
+    api.ok("PATCH", "/firewall-rules/gateway/e2e-mid", dict(rule, position=f"after:{base[0]}"))
+    plan = api.plan()
+    reorder = next(c for c in plan["changes"] if c["action"] == "reorder")
+    assert reorder["name"] == "gateway" and reorder["fields"]["order"] == {
+        "from": base, "to": ["e2e-first", base[0], "e2e-mid", base[1]]}
+    api.apply(("create", "gateway/e2e-first"), ("create", "gateway/e2e-mid"), ("reorder", "gateway"))
+    assert ctl.acl_order("gateway") == ["e2e-first", base[0], "e2e-mid", base[1]]
+    assert api.plan()["changes"] == []
+
+    api.ok("POST", "/firewall-rules/gateway/e2e-first/move", {"position": "last"})
+    api.apply(("reorder", "gateway"))
+    assert ctl.acl_order("gateway") == [base[0], "e2e-mid", base[1], "e2e-first"]
+
+    # order drift on the controller is repaired; a rule created behind the service is deleted after the reorder
+    ctl.create_acl("gateway", {"name": "e2e-rogue"})
+    ctl.reorder_acls("gateway", ["e2e-first", "e2e-rogue", base[1], "e2e-mid", base[0]])
+    api.apply(("reorder", "gateway"), ("delete", "gateway/e2e-rogue"))
+    assert ctl.acl_order("gateway") == [base[0], "e2e-mid", base[1], "e2e-first"]
+    assert api.plan()["changes"] == []
+
+
+def test_firewall_rule_with_a_new_group_and_cross_type_names(api, ctl):
+    api.ok("PATCH", "/ip-port-groups/e2e-web", {"devices": ["test-device-2"], "ports": [443]})
+    api.ok("PATCH", "/firewall-rules/eap/e2e-same", {"position": "first", "action": "allow",
+                                                     "source_type": "ip_group", "source_ip_groups": ["Test-Group-1"],
+                                                     "destination_type": "ip_group",
+                                                     "destination_ip_groups": ["e2e-web"]})
+    api.ok("PATCH", "/firewall-rules/switch/e2e-same", {"position": "first", "source_vlans": [10],
+                                                        "destination_vlans": [20]})
+    plan = api.plan()
+    assert not [w for w in plan["warnings"] if "e2e-same" in w]  # paired with the switch rule
+    api.apply(("create", "e2e-web"), ("create", "eap/e2e-same"), ("create", "switch/e2e-same"),
+              ("reorder", "switch"))
+    rule = ctl.acls()["eap/e2e-same"]
+    assert (rule["destinationType"], rule["destinationIds"]) == (2, [ctl.groups(1)["e2e-web"]["groupId"]])
+    assert ctl.acls()["switch/e2e-same"]["policy"] == 0
+    status, body = api.request("DELETE", "/ip-port-groups/e2e-web")
+    assert status == 422 and "firewall rule 'e2e-same' (eap)" in body["detail"]
+    api.ok("DELETE", "/firewall-rules/eap/e2e-same")
+    api.ok("DELETE", "/ip-port-groups/e2e-web")
+    api.apply(("delete", "eap/e2e-same"), ("delete", "e2e-web"))  # the rule goes first
+    assert "switch/e2e-same" in ctl.acls() and "eap/e2e-same" not in ctl.acls()
+
+
+def test_firewall_validation(api, ctl):
+    for path, body in (("/firewall-rules/eap/e2e-bad", {"source_vlans": [10]}),  # no position
+                       ("/firewall-rules/eap/e2e-bad", {"position": "first", "bidirectional": True}),
+                       ("/firewall-rules/eap/e2e-bad", {"position": "first", "source_type": "mac"}),
+                       ("/firewall-rules/eap/e2e-bad", {"position": "first", "source_type": "ip_group",
+                                                        "source_ip_groups": ["no-such-group"]}),
+                       ("/firewall-rules/gateway/e2e-bad", {"position": "first", "source_type": "ip_group",
+                                                            "source_ip_groups": ["Test-Group-1"]}),
+                       ("/firewall-rules/router/e2e-bad", {"position": "first"})):
+        status, _ = api.request("PATCH", path, body)
+        assert status == 422, (path, body)
+    status, body = api.request("DELETE", "/ip-groups/Test-Group-2")
+    assert status == 422 and "Test-IP-Group-Rule" in body["detail"]
+    api.ok("PATCH", "/firewall-rules/eap/e2e-bad", {"position": "first", "source_vlans": [99]})
+    status, body = api.request("POST", "/plan")
+    assert status == 422 and "VLAN 99 not found" in body["detail"]
+    api.ok("POST", "/discard")
+    assert api.plan()["changes"] == []
+
+
+def test_firewall_failed_write_is_rolled_back(api, ctl):
+    before = {a: ctl.acl_order(a) for a in ("gateway", "switch", "eap")}
+    head = api.git("rev-parse", "HEAD")
+    api.ok("PATCH", "/firewall-rules/switch/e2e-ok", {"position": "first", "source_vlans": [10],
+                                                      "destination_vlans": [20], "mirror": False})
+    # the controller refuses the same network on both sides of a LAN-to-LAN rule (-33750)
+    api.ok("PATCH", "/firewall-rules/gateway/e2e-same-net", {"position": "last", "source_vlans": [10],
+                                                             "destination_vlans": [10]})
+    plan = api.plan()
+    status, body = api.request("POST", "/apply", {"plan_id": plan["id"]})
+    assert status == 502 and body["failed"]["name"] == "gateway/e2e-same-net"
+    assert [c["name"] for c in body["applied"]] == ["switch/e2e-ok"]
+    assert body["rollback"]["status"] == "success"
+    assert [(c["action"], c["name"]) for c in body["rollback"]["applied"]] == [("delete", "switch/e2e-ok")]
+    assert {a: ctl.acl_order(a) for a in before} == before
+    assert api.git("rev-parse", "HEAD") == head
 
 
 def test_mcp_create_and_delete(ctl, api):

@@ -8,9 +8,9 @@ import threading
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
 from omada_core.changes import ApplyError
 from omada_core.dhcp import normalize_mac
@@ -72,6 +72,109 @@ class DeviceFields(BaseModel):
             return None if v is None else str(ipaddress.IPv4Address(v))
         except ValueError:
             raise ValueError("invalid IPv4 address") from None  # ipaddress echoes the input
+
+
+class IpEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    ip: str = Field(description="IPv4 address")
+    mask: int = Field(description="Prefix length 1-32")
+    description: str | None = None
+
+
+class IpGroupFields(BaseModel):
+    """Inventory fields of an IP group; omitted = unchanged, null = remove the key. Lists are replaced as a whole
+    and keep their order (the controller compares them in order)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = Field(None, description="Write-only on the controller: a change alone is not applied")
+    devices: list[str] | None = Field(None, description="Device names from the devices registry (their ip as /32)")
+    addresses: list[str] | None = Field(None, description="IPv4 CIDRs, e.g. '198.51.100.0/24'")
+    ip_list: list[IpEntry] | None = Field(None, description="Explicit entries; replaces devices and addresses")
+    ipv6_addresses: list[str] | None = Field(None, description="IPv6 CIDRs; makes an IPv6 group (no IPv4 entries)")
+
+
+class IpPortGroupFields(BaseModel):
+    """Inventory fields of an IP-Port group; omitted = unchanged, null = remove the key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = Field(None, description="Write-only on the controller: a change alone is not applied")
+    devices: list[str] | None = Field(None, description="Device names from the devices registry (their ip as /32)")
+    addresses: list[str] | None = Field(None, description="IPv4 CIDRs")
+    ip_list: list[IpEntry] | None = Field(None, description="Explicit entries; replaces devices and addresses")
+    ports: list[int | str] | None = Field(None, description="Ports or ranges ('8000-8080'), at least one; order is kept")
+
+
+AclType = Literal["gateway", "switch", "eap"]
+POSITION = ("Where the rule goes among the rules of its acl_type (their order is the controller's evaluation order): "
+            "first, last, before:<name> or after:<name>")
+SideType = Literal["network", "ip_group", "ip_address_group", "ip_port_group"]
+
+
+class Direction(BaseModel):
+    """Gateway traffic direction (sent for every type; switch and EAP rules ignore it)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    lan_to_lan: bool | None = Field(None, description="Default true")
+    lan_to_wan: bool | None = Field(None, description="Default false; with lan_to_lan false: a LAN-to-WAN rule "
+                                                       "(both true is refused for gateway rules)")
+    wan_in_ids: list[str] | None = Field(None, description="WAN port UUIDs (WAN-in rules)")
+    vpn_in_ids: list[str] | None = None
+
+
+class EtherType(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    enable: bool
+    value: str | None = Field(None, pattern=r"^[0-9A-Fa-f]{4}$", description="4 hex digits, e.g. 0800; required "
+                                                                            "when enable is true")
+
+    @model_validator(mode="after")
+    def _value_when_enabled(self) -> "EtherType":
+        if self.enable and self.value is None:
+            raise ValueError("value is required when enable is true")
+        return self
+
+
+class FirewallRuleFields(BaseModel):
+    """Inventory fields of a firewall ACL rule; omitted = unchanged, null = remove the key. Lists are replaced as a
+    whole. `position` is not stored: it places the rule in the inventory list."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    position: str | None = Field(None, description=POSITION + "; required for a new rule, moves an existing one")
+    action: Literal["allow", "accept", "permit", "deny", "drop", "reject"] | None = Field(None, description="Default deny")
+    enabled: bool | None = None
+    protocols: list[int | str] | None = Field(None, description="Names (all, tcp, udp, icmp, ...) or IP protocol "
+                                                                "numbers; default [all]; order is kept")
+    source_type: SideType | None = Field(None, description="Default network. ip_group: an IP group or IP-Port group "
+                                                           "by name; ip_address_group / ip_port_group force the kind")
+    source_vlans: list[int] | None = Field(None, description="VLAN ids of controller networks (source_type network)")
+    source_networks: list[str] | None = Field(None, description="Network names (instead of source_vlans)")
+    source_ip_groups: list[str] | None = Field(None, description="Group names of the inventory, all of one kind")
+    source_ids: list[str] | None = Field(None, description="Raw group ids (only with ip_address_group/ip_port_group)")
+    destination_type: Literal["network", "ip_group", "ip_address_group", "ip_port_group",
+                              "gateway_management"] | None = Field(
+        None, description="As source_type, plus gateway_management; omitted on a LAN-to-WAN rule: IPGroup_Any")
+    destination_vlans: list[int] | None = None
+    destination_networks: list[str] | None = None
+    destination_ip_groups: list[str] | None = None
+    destination_ids: list[str] | None = None
+    direction: Direction | None = Field(None, description="Replaced as a whole by an edit")
+    bidirectional: bool | None = Field(None, description="Only false is accepted (write an explicit reverse rule)")
+    enable_logging: bool | None = Field(None, description="syslog")
+    binding_type: Literal[0, 1] | None = Field(None, description="Switch only; cannot be changed after creation "
+                                                                  "(refused by the controller at apply); 1 needs "
+                                                                  "custom_acl_ports")
+    custom_acl_ports: list[StrictInt | str | dict[str, StrictInt | float | StrictBool | str | None]] | None = Field(
+        None, description="Switch only; port ids (strings or numbers) or flat mappings, passed to the controller "
+                          "as they are")
+    ether_type: EtherType | None = Field(None, description="Switch only")
+    mirror: bool | None = Field(None, description="false: no warning when this LAN-to-LAN EAP/switch rule has no "
+                                                  "counterpart in the other type (default true; never sent)")
 
 
 @dataclass(frozen=True)
@@ -147,13 +250,20 @@ class Ops:
     def pending(self) -> dict[str, Any]:
         return self._run("read", "pending", {}, self.engine.pending, audit=False)
 
-    def upsert(self, action: str, key: str, name: str, fields: BaseModel) -> dict[str, Any]:
+    def upsert(self, action: str, key: str, name: str, fields: BaseModel, scope: str | None = None) -> dict[str, Any]:
         patch = fields.model_dump(exclude_unset=True)
-        return self._run("edit", action, {"name": name, "fields": patch},
-                         lambda: self.engine.upsert(key, name, patch))
+        position = patch.pop("position", None)
+        args = {"name": name, "fields": patch} | _scoped(scope, position=position)
+        return self._run("edit", action, args,
+                         lambda: self.engine.upsert(key, name, patch, **_scoped(scope, position=position)))
 
-    def delete(self, action: str, key: str, name: str) -> dict[str, Any]:
-        return self._run("edit", action, {"name": name}, lambda: self.engine.delete(key, name))
+    def delete(self, action: str, key: str, name: str, scope: str | None = None) -> dict[str, Any]:
+        return self._run("edit", action, {"name": name} | _scoped(scope),
+                         lambda: self.engine.delete(key, name, **_scoped(scope)))
+
+    def move(self, action: str, key: str, name: str, position: str, scope: str | None = None) -> dict[str, Any]:
+        return self._run("edit", action, {"name": name, "position": position} | _scoped(scope),
+                         lambda: self.engine.move(key, name, position, **_scoped(scope)))
 
     def get_object(self, action: str, key: str) -> dict[str, Any]:
         return self._run("read", action, {}, lambda: self.engine.get_object(key), audit=False)
@@ -181,6 +291,11 @@ class Ops:
                          lambda: self.engine.apply(plan_id, message))
 
 
+def _scoped(scope: str | None, **kw: Any) -> dict[str, Any]:
+    """Engine keyword arguments; omitted when unset (engines without scopes keep working)."""
+    return {k: v for k, v in {"scope": scope, **kw}.items() if v is not None}
+
+
 def _failure(e: Exception) -> Any:
     """Audit detail of a failed operation; a failed apply also records what was applied and the rollback."""
     text = f"{type(e).__name__}: {e}"
@@ -188,7 +303,8 @@ def _failure(e: Exception) -> Any:
         return text
     names = lambda items: [(c["action"], c["name"]) for c in items or []]  # noqa: E731
     rb = e.rollback and {"status": e.rollback["status"], "applied": names(e.rollback["applied"]),
-                         "failed": e.rollback["failed"] and e.rollback["failed"]["name"], "error": e.rollback["error"]}
+                         "failed": e.rollback["failed"] and e.rollback["failed"]["name"], "error": e.rollback["error"],
+                         "warnings": e.rollback.get("warnings") or []}
     return {"error": text, "applied": names(e.applied), "failed": e.failed["name"], "rollback": rb}
 
 

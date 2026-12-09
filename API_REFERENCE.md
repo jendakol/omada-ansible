@@ -361,11 +361,50 @@ DELETE /api/v2/sites/{siteId}/setting/profiles/ppsk/{ppskProfileId}
 
 ## IP Groups
 
-### List IP Groups
+### List IP Groups by type
 ```
-GET /api/v2/sites/{siteId}/setting/profiles/groups/0?currentPage=1&currentPageSize=50  # IPv4
-GET /api/v2/sites/{siteId}/setting/profiles/groups/3?currentPage=1&currentPageSize=50  # IPv6
+GET /api/v2/sites/{siteId}/setting/profiles/groups/0?currentPage=1&currentPageSize=100   # type 0 only (+ IPGroup_Any)
+GET /api/v2/sites/{siteId}/setting/profiles/groups/1?currentPage=1&currentPageSize=100   # IP-port groups only
+GET /api/v2/sites/{siteId}/setting/profiles/groups/3?currentPage=1&currentPageSize=100   # IPv6 (+ IPv6Group_Any)
+# Note: /setting/profiles/groups?type=N ignores `type` and returns every group of every type,
+# including the built-ins DomainGroup_Any (type 7) and IPv6Group_Any.
+
+Response (type 0):
+{
+  "errorCode": 0, "msg": "Success.",
+  "result": {"data": [
+    {"groupId": "000000000000000000000010", "site": "000000000000000000000001", "name": "IPGroup_Any",
+     "type": 0, "resource": 0, "count": 1, "ipList": [{"ip": "0.0.0.0", "mask": 0}]},
+    {"groupId": "000000000000000000000011", "site": "000000000000000000000001", "name": "Example-Group",
+     "type": 0, "resource": 0, "count": 2,
+     "ipList": [{"ip": "192.0.2.10", "mask": 32, "description": "Device: example"},
+                {"ip": "198.51.100.0", "mask": 24, "description": ""}]}
+  ]}
+}
 ```
+
+**Notes (controller 6.3.0.111):**
+- There is no GET for a single group (`-1600 Unsupported request path`).
+- `description` (group level) is accepted on POST/PATCH but never returned.
+- `mask`/`prefix` sent as strings come back as ints. Ports sent as ints come back as strings.
+- List order is preserved as sent. Host bits are not normalized (`192.0.2.5/24` is stored as is). Duplicates are kept.
+- `count` is computed by the controller (the value sent is ignored). `key` in `ipList` items is optional on PATCH and never returned.
+- Null fields (`ipv6List`, `portList`, ...) are omitted from GET: null is the same as missing.
+- Empty `ipList` (type 0) → `-1001 The ipList of group should not be empty.`
+- Empty `portList` (type 1) → `-1001 The port list of IPPortGroup should not be empty.`
+- Names are 1-64 characters and unique per type (`-33702 This group name already exists.`). The same name in type 0 and type 1 is allowed.
+- `IPGroup_Any` is a normal type-0 group with a per-site ObjectId and no `buildIn` flag (find it by name and type).
+  PATCH/DELETE → `-33729 Default IpGroup not allowed to be edited.` `IPv6Group_Any` (`"BI-IPv6Group_Any"`) and
+  `DomainGroup_Any` have fixed ids and `buildIn: true`.
+- Deleting a group used by an ACL → `-33717` (IP group) / `-33718` (IP-Port group).
+- POST returns the new `groupId` as `result`.
+- The list result has only `data` (no `totalRows`): request one page large enough. The role and omada-api use
+  `currentPageSize=1000`.
+- Delete: `DELETE /api/v2/sites/{siteId}/setting/profiles/groups/{type}/{groupId}`.
+- The role and omada-api key groups by (type, name), send the full body on create and PATCH (PATCH adds
+  `resource: 0`) and compare it with the list entry strictly, in order, without `description`/`count`/`resource`.
+  Only the built-ins (0, `IPGroup_Any`) and (3, `IPv6Group_Any`) are left alone, by exact type and name: a user
+  group such as `Lab-Group_Any` is an ordinary group.
 
 ### Create IP Group
 ```
@@ -395,6 +434,7 @@ Body (IPv6):
 PATCH /api/v2/sites/{siteId}/setting/profiles/groups/0/{groupId}  # IPv4
 PATCH /api/v2/sites/{siteId}/setting/profiles/groups/3/{groupId}  # IPv6
 ```
+PATCH replaces the group: a minimal body `{"name", "type", "ipList"}` works and fully replaces `ipList`.
 
 ## IP-Port Groups
 
@@ -402,8 +442,9 @@ IP-Port groups combine IP addresses with port numbers for granular firewall cont
 
 ### List IP-Port Groups
 ```
-GET /api/v2/sites/{siteId}/setting/profiles/groups?type=1&currentPage=1&currentPageSize=50
+GET /api/v2/sites/{siteId}/setting/profiles/groups/1?currentPage=1&currentPageSize=100
 ```
+(`?type=1` is ignored by the controller; see List IP Groups.)
 
 ### Get IP-Port Group (Example Response)
 ```json
@@ -519,9 +560,9 @@ Body:
 **Notes:**
 - `type: 1` indicates IP-Port group (vs type: 0 for IP-only group)
 - `portType: 0` indicates TCP/UDP ports
-- `count` in listing = number of IP ranges + number of ports
-- `count` in request can be 0 (controller calculates it)
-- `key` field in `ipList` items is required for updates (timestamp-based)
+- `count` in listing = number of IP ranges + number of ports (computed; the value sent is ignored)
+- `key` in `ipList` items (timestamp-based, sent by the web UI) is optional and never returned
+- `portList` keeps its order; ranges stay `"a-b"`; `"0"` and `"1-65535"` are accepted; `ipList` may be `[]`
 
 ## Firewall ACLs
 
@@ -582,6 +623,8 @@ Body: {
 ```
 
 **Important:** Gateway ACLs only support IP groups and IP-Port groups for **LAN-to-WAN** traffic. For LAN-to-LAN rules, use whole networks or Switch/EAP ACL types.
+(A controller without an adopted gateway accepted IP groups in gateway LAN-to-LAN rules; this is unverified with a
+real gateway and the role still refuses it.)
 
 ### Create Switch ACL with IP-Port Group (IP Group to IP-Port Group)
 ```
@@ -634,7 +677,58 @@ Body: {
 **Source/Destination Type Values:**
 - `0` = Network (VLAN)
 - `1` = IP Group (group type=0)
-- `2` = IP-Port Group (group type=1)
+- `2` = IP-Port Group (group type=1) - a network id sent as type 2 → `-33603 Source or Destination entry does not exist.`
+- `5` = Gateway management (destination, `destinationIds: []`)
+- `3`, `4` = unknown (3 is some other object type: a network id → `-33603`; 4 → `-1001`). There is no known MAC type.
+
+### Create ACL - response and GET shape
+```
+POST /api/v2/sites/{siteId}/setting/firewall/acls
+Body: {"name": "Example-Rule", "type": 0, "status": true, "policy": 1, "protocols": [17, 6],
+       "sourceType": 0, "sourceIds": ["000000000000000000000003"],
+       "destinationType": 0, "destinationIds": ["000000000000000000000004"],
+       "direction": {"wanInIds": [], "vpnInIds": [], "lanToWan": false, "lanToLan": true},
+       "biDirectional": false, "ipSec": 0, "stateMode": 0, "syslog": false,
+       "customAclOsws": [], "customAclStacks": []}
+Response: {"errorCode": 0, "msg": "Success.", "result": null}      # no id: re-list and find by type + name
+
+GET /api/v2/sites/{siteId}/setting/firewall/acls?currentPage=1&currentPageSize=200&type=0
+result.data[]:
+{"id": "000000000000000000000020", "siteId": "000000000000000000000001", "entryId": 123456789,
+ "name": "Example-Rule", "type": 0, "index": 1, "status": true, "policy": 1, "protocols": [17, 6],
+ "sourceType": 0, "sourceIds": ["000000000000000000000003"],
+ "destinationType": 0, "destinationIds": ["000000000000000000000004"],
+ "direction": {"wanInIds": [], "vpnInIds": [], "lanToWan": false, "lanToLan": true},
+ "stateMode": 0, "syslog": false, "existSyslog": false, "resource": 0,
+ "customAclDevices": [], "customAclPorts": []}
+# Switch (type 1) additionally: "bindingType": 0, "etherType": {"enable": false}
+```
+
+**Notes (controller 6.3.0.111):**
+- GET never returns `biDirectional`, `ipSec`, `customAclOsws` or `customAclStacks`.
+- `direction` and `stateMode` are echoed as sent and are missing from GET when they were not sent.
+- Types, policy and source/destination types sent as strings come back as ints.
+- `protocols`, `sourceIds` and `destinationIds` keep the order they were sent in.
+- There is no GET by id (`-1600`). The list accepts `currentPageSize` up to at least 1000 and carries capability
+  flags (`supportLanToLan`, `supportIpv6`, `existIpPortGroup`, ...).
+- PUT replaces the whole rule: omitted fields are reset (a gateway PUT without `stateMode` or `wanInIds`/`vpnInIds`
+  drops them from GET; `syslog` falls back to `false`), `index` is kept, and an `index` in the body is ignored.
+- Names are unique per ACL type (`-33006 This name already exists in this site.`). The same name in another type is allowed.
+- `biDirectional: true` on POST (gateway/switch) creates a second rule `<name>_reverse` with source and destination
+  swapped, at the next index.
+  - It happens on POST only. PUT neither creates nor deletes the twin, and changes don't propagate to it.
+  - Deleting the original leaves the twin.
+  - `_reverse` is reserved for user names (`-33607`).
+  - EAP with `biDirectional: true` → `-1001`.
+- Gateway rules:
+  - The gateway requires `direction` (switch/EAP accept a body without it).
+  - `lanToLan` and `lanToWan` both true → `-1001`.
+  - The same network on both sides of LAN-to-LAN → `-33750`.
+  - WAN-in rules (`wanInIds` = WAN `portUuids`) accept an IP group destination but not a network (`-33601 Invalid Destination Type`).
+- `stateMode` 0, 2 and 3 are accepted; 1 needs a `states` field (`-33659`).
+- Switch `etherType`: `{"enable": true, "value": "0800"}` (4 hex digits, no `0x`); `{"enable": true}` without a value → `-1`.
+- A switch `bindingType` cannot be changed by PUT (`-33616`). `bindingType: 1` needs `customAclPorts` (`-33610`).
+- EAP with source/destination type 3 or 4 and `[]` → `-33609 Choose the source and destination.`
 
 **ACL Type Values:**
 - `0` = Gateway ACL (inter-VLAN routing, LAN-to-WAN)
@@ -930,22 +1024,30 @@ DELETE /api/v2/sites/{siteId}/setting/service/mdns/{ruleId}
 }
 ```
 
-**Example - Reorder two rules (swap positions 8 and 9):**
+**Example - swap the rules at slots 3 and 1 of the EAP list:**
 ```json
 {
   "indexes": {
-    "000000000000000000000006": 8,
-    "000000000000000000000007": 9
+    "000000000000000000000021": 3,
+    "000000000000000000000023": 1
   },
-  "type": 0
+  "type": 2
 }
 ```
 
-**Notes:**
-- The `indexes` object maps rule ID → desired index position
-- Index starts at 1 (not 0)
-- You can update multiple rules in one call
-- Only rules included in the payload will be reordered
-- Rules not in the payload keep their current index
-- Use this after creating/updating rules to enforce correct evaluation order
+**Notes (controller 6.3.0.111):**
+- A new rule is always appended at the end of its type (an `index` in the POST body is ignored).
+- Indexes are 1-based and per type. They are compacted after a delete. GET returns the list sorted by `index`.
+- The `indexes` values must be **exactly the set of indexes the listed rules currently hold** (a permutation among
+  their own slots); rules not listed keep their slots.
+  - Example: rules at 1 and 3 can be swapped with `{A: 3, C: 1}`.
+  - `{A: 1, C: 2}` while another rule holds 2 → `-1001 Invalid request parameters.` and nothing moves.
+  - Sending all rules of the type with 1..n always works.
+  - String values are accepted. 0-based, sparse, duplicate or out-of-range values → `-1001`.
+  - An id of another type → `-1001`. An empty map is a no-op.
+- Errors come as HTTP 200 with `errorCode != 0`.
+- The role assigns the managed rules' current slots (sorted) to them in config order, so unmanaged rules keep their
+  positions.
+  The omada-api service does the same after its creates (a created rule has no id in the POST response: it re-lists
+  the type and finds the rule by name), then re-lists again to check that the order took effect.
 

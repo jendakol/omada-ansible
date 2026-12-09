@@ -46,7 +46,7 @@ trap cleanup EXIT
 trap 'exit 130' INT TERM
 
 py() { # script or module in tests/e2e
-    docker run --rm --network "$NET" --user "$UIDGID" \
+    docker run --rm --name omada-ansible-e2e-py --network "$NET" --user "$UIDGID" \
         -e E2E_MODE="$MODE" -e E2E_WORK="$WORK" -e E2E_SERVICE_URL="$SERVICE_URL" \
         -e E2E_CONTROLLER_URL="https://$CONTROLLER:8043" \
         -v "$REPO":/ansible:ro -v "$WORK":"$WORK" -w /ansible/tests/e2e \
@@ -56,7 +56,7 @@ py() { # script or module in tests/e2e
 play() { # <log> ansible-playbook arguments...
     local log=$1
     shift
-    docker run --rm --network "$NET" --user "$UIDGID" -e ANSIBLE_NOCOLOR=1 \
+    docker run --rm --name omada-ansible-e2e-playbook --network "$NET" --user "$UIDGID" -e ANSIBLE_NOCOLOR=1 \
         -v "$REPO":/ansible:ro -v "$WORK":"$WORK" -w /ansible/tests \
         "$RUNNER_IMAGE" ansible-playbook -e "@$WORK/ansible-vars.json" "$@" >"$log" 2>&1
 }
@@ -92,7 +92,7 @@ else
     [ -f "$VAULT" ] || { echo "missing $VAULT (see vault.yml.example)" >&2; exit 2; }
     if head -1 "$VAULT" | grep -q '^\$ANSIBLE_VAULT'; then
         : "${ANSIBLE_VAULT_PASSWORD_FILE:?needed for an encrypted vault}"
-        (umask 077; docker run --rm --user "$UIDGID" -v "$(realpath "$VAULT")":/v.yml:ro \
+        (umask 077; docker run --rm --name omada-ansible-e2e-vault --user "$UIDGID" -v "$(realpath "$VAULT")":/v.yml:ro \
             -v "$(realpath "$ANSIBLE_VAULT_PASSWORD_FILE")":/pass:ro "$RUNNER_IMAGE" \
             ansible-vault view --vault-password-file /pass /v.yml >"$WORK/vault.yml")
     else
@@ -112,8 +112,8 @@ docker run -d --name "$SERVICE" --network "$NET" --user "$UIDGID" "${SERVICE_ARG
 echo "== Service tests"
 py -m pytest -q -p no:cacheprovider
 
-echo "== Parity with Ansible (port_forward, dhcp)"
-site() { play "$1" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags port_forward,dhcp || { fail_log "$1"; return 1; }; }
+echo "== Parity with Ansible (port_forward, dhcp, ip_groups, firewall)"
+site() { play "$1" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags port_forward,dhcp,ip_groups,firewall || { fail_log "$1"; return 1; }; }
 py parity.py seed
 site "$WORK/parity1.log"
 recap "$WORK/parity1.log"

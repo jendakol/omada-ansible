@@ -9,6 +9,10 @@ BASELINE = "Test-Port-Forward"  # the only port forward in the test inventory
 with open(os.path.join(os.path.dirname(__file__), "../inventories/test/group_vars/all/infra_devices.yml")) as f:
     TEST_DEVICES = yaml.safe_load(f)["devices"]  # all have ip + network, so all have a reservation
 E2E_MAC = "AA-BB-CC-DD-EE-60"
+with open(os.path.join(os.path.dirname(__file__), "../inventories/test/group_vars/all/security_ip_groups.yml")) as f:
+    TEST_GROUPS = yaml.safe_load(f)
+with open(os.path.join(os.path.dirname(__file__), "../inventories/test/group_vars/all/security_firewall.yml")) as f:
+    TEST_RULES = [f"{r.get('acl_type', 'gateway')}/{r['name']}" for r in yaml.safe_load(f)["firewall_acl_rules"]]
 # Reservations are keyed by MAC; the scenarios name them by device.
 DEVICE_BY_MAC = {d["mac"]: d["name"] for d in TEST_DEVICES} | {E2E_MAC: "e2e-dhcp"}
 
@@ -36,6 +40,7 @@ class Resource:
     direct_update: Callable  # (ctl, name, fields): change behind the service's back
     created: dict      # expected controller fields after create
     updated: dict      # ... after update
+    key: Callable = lambda obj: obj["name"]  # REST object -> its name in paths, plans and `live`
 
 
 RESOURCES = {
@@ -73,3 +78,65 @@ RESOURCES = {
         updated={"description": "e2e changed"},
     ),
 }
+
+
+def _entry(ip, description=""):
+    return {"ip": ip, "mask": 32, "description": description}
+
+
+def _groups(gtype, key, create, update, rogue, drift, created, updated):
+    return Resource(
+        path="/" + key.replace("_", "-"),
+        name="e2e-group",  # the same name in both types
+        baseline=tuple(g["name"] for g in TEST_GROUPS[key]),
+        create=create, update=update, rogue=rogue, drift=drift,
+        live=lambda ctl: ctl.groups(gtype),
+        drop=lambda ctl, name: ctl.delete_group(gtype, name),
+        direct_create=lambda ctl, fields: ctl.create_group(gtype, fields),
+        direct_update=lambda ctl, name, fields: ctl.update_group(gtype, name, fields),
+        created=created, updated=updated,
+    )
+
+
+RESOURCES["ip_groups"] = _groups(
+    0, "ip_groups",
+    create={"addresses": ["192.168.30.10/32"], "description": "e2e"},
+    update={"addresses": ["192.168.30.10/32", "192.168.30.0/24"]},
+    rogue={"name": "e2e-rogue", "ipList": [_entry("192.168.30.60")]},
+    drift={"ipList": [_entry("192.168.30.99")]},
+    created={"ipList": [_entry("192.168.30.10")]},
+    updated={"ipList": [_entry("192.168.30.10"), {"ip": "192.168.30.0", "mask": 24, "description": ""}]},
+)
+RESOURCES["ip_port_groups"] = _groups(
+    1, "ip_port_groups",
+    create={"devices": ["test-device-2"], "ports": [8443]},
+    update={"ports": [8443, "9000-9010"]},
+    rogue={"name": "e2e-rogue", "portList": ["22"]},
+    drift={"portList": ["22"]},
+    created={"ipList": [_entry("192.168.10.101", "Device: test-device-2")], "portList": ["8443"]},
+    updated={"portList": ["8443", "9000-9010"]},
+)
+
+
+def _split(label):
+    return label.split("/", 1)
+
+
+# Rules are named "<acl_type>/<name>": the REST path, the change name in plans and the key of `live`.
+RESOURCES["firewall_acl_rules"] = Resource(
+    path="/firewall-rules",
+    name="switch/e2e-rule",
+    baseline=tuple(TEST_RULES),
+    create={"position": "last", "action": "allow", "protocols": ["tcp"], "source_vlans": [10],
+            "destination_vlans": [20], "mirror": False},
+    update={"action": "deny", "enabled": False},
+    rogue={"name": "switch/e2e-rogue"},
+    drift={"policy": 0, "protocols": [17]},
+    live=lambda ctl: ctl.acls(),
+    drop=lambda ctl, label: ctl.delete_acl(*_split(label)),
+    direct_create=lambda ctl, f: ctl.create_acl(_split(f["name"])[0], {**f, "name": _split(f["name"])[1]}),
+    direct_update=lambda ctl, label, fields: ctl.update_acl(*_split(label), fields),
+    created={"policy": 1, "status": True, "protocols": [6], "bindingType": 0},
+    updated={"policy": 0, "status": False},
+    key=lambda obj: f"{obj.get('acl_type') or 'gateway'}/{obj['name']}",
+)

@@ -69,6 +69,10 @@ def test_unrelated_dangling_reference_does_not_block_other_edits(e):
 
 def test_refs_of_registered_collections():
     from omada_core import engine
-    refs = {(c.key, r.field, r.target) for c in engine.COLLECTIONS.values() for r in c.refs}
-    assert refs == {("port_forward_rules", "forward_device", "devices")}
+    refs = {(c.key, r.field, r.targets) for c in engine.COLLECTIONS.values() for r in c.refs}
+    groups = ("ip_groups", "ip_port_groups")
+    assert refs == {("port_forward_rules", "forward_device", ("devices",)), ("ip_groups", "devices", ("devices",)),
+                    ("ip_port_groups", "devices", ("devices",)),
+                    ("firewall_acl_rules", "source_ip_groups", groups),
+                    ("firewall_acl_rules", "destination_ip_groups", groups)}
     assert all(c.label for c in engine.COLLECTIONS.values())

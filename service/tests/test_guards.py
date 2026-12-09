@@ -14,7 +14,12 @@ METHODS = {"get", "post", "put", "patch", "delete"}
 MCP_TOOLS = {
     "list_port_forwards": "list_port_forwards", "get_port_forward": None, "set_port_forward": "set_port_forward",
     "delete_port_forward": "delete_port_forward", "list_devices": "list_devices", "get_device": None,
-    "set_device": "set_device", "delete_device": "delete_device", "pending": "pending_changes", "discard": "discard_changes",
+    "set_device": "set_device", "delete_device": "delete_device",
+    "list_ip_groups": "list_ip_groups", "get_ip_group": None, "set_ip_group": "set_ip_group",
+    "delete_ip_group": "delete_ip_group", "list_ip_port_groups": "list_ip_port_groups", "get_ip_port_group": None,
+    "set_ip_port_group": "set_ip_port_group", "delete_ip_port_group": "delete_ip_port_group",
+    "list_firewall_rules": "list_firewall_rules", "get_firewall_rule": None, "set_firewall_rule": "set_firewall_rule",
+    "move_firewall_rule": "move_firewall_rule", "delete_firewall_rule": "delete_firewall_rule", "pending": "pending_changes", "discard": "discard_changes",
     "plan": "plan", "apply": "apply", "rollback": "rollback",
 }
 

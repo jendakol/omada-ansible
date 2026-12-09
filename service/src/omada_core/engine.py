@@ -9,14 +9,20 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
+from ruamel.yaml.comments import CommentedSeq
+from ruamel.yaml.nodes import ScalarNode
+from ruamel.yaml.resolver import VersionedResolver
 from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 
 from . import dhcp
+from . import firewall as fw
+from . import ip_groups as ipg
 from . import port_forward as pf
 from .changes import ApplyError, DanglingReference, InventoryError
 from .client import OmadaClient, OmadaError
 from .gitops import Git, GitError
-from .inventory import HeadInventory, Inventory, controller_settings, merge_map, plain
+from .inventory import (HeadInventory, Inventory, commented, controller_settings, merge_map, plain,
+                        refuse_templates)
 from .resource import ApplyContext, Collection, Resource, Singleton, ordered
 from .secrets import MASK, is_secret_key, mask, redact_diff, scrub, scrub_obj, secret_values
 
@@ -24,9 +30,11 @@ PLAN_TTL = 15 * 60
 STATE_FILE = "omada-api-state.json"  # in the git dir
 CLEANUP_KEY = "omada_auto_cleanup"
 # Registered in site.yml role order; planning and applying follow `requires` (see resource.ordered).
-RESOURCES: list[Resource] = [dhcp.Reservations(), pf.PortForwards()]
+RESOURCES: list[Resource] = [dhcp.Reservations(), ipg.IpGroups(), ipg.IpPortGroups(), fw.AclRules(),
+                              pf.PortForwards()]
 # Inventory lists the service edits.
-COLLECTIONS: dict[str, Collection] = {c.key: c for c in (dhcp.COLLECTION, pf.COLLECTION)}
+COLLECTIONS: dict[str, Collection] = {c.key: c for c in (dhcp.COLLECTION, ipg.IP_COLLECTION, ipg.PORT_COLLECTION,
+                                                           fw.COLLECTION, pf.COLLECTION)}
 # Inventory mappings the service edits (one object per key).
 SINGLETONS: dict[str, Singleton] = {}
 
@@ -79,12 +87,28 @@ def _unmask(fields: dict[str, Any], existing: Any) -> dict[str, Any]:
     return {k: None if v is None else restored[k] for k, v in fields.items()}
 
 
+_RESOLVER11 = VersionedResolver(version=(1, 1))
+
+
+def _yaml11_ambiguous(value: str) -> bool:
+    return _RESOLVER11.resolve(ScalarNode, value, (True, False)) != "tag:yaml.org,2002:str"
+
+
 def _styled(coll: Collection | Singleton, key: str, value: Any, old: Any) -> Any:
     """Keep the quoting style of the replaced value; new strings are double-quoted (inventory style)."""
     if isinstance(value, list):
-        return [_styled(coll, key, v, None) for v in value]
-    if not isinstance(value, str) or key in coll.unquoted:
+        seq = commented([_styled(coll, key, v, None) for v in value])
+        if isinstance(old, CommentedSeq) and old.fa.flow_style() and not any(isinstance(v, (dict, list)) for v in value):
+            seq.fa.set_flow_style()  # keep `[a, b]` lists as they were written
+        return seq
+    if isinstance(value, dict):  # a ruamel mapping, so comments below it stay below it
+        return commented({k: _styled(coll, k, v, (old or {}).get(k) if isinstance(old, dict) else None)
+                          for k, v in value.items()})
+    if not isinstance(value, str):
         return value
+    if key in coll.unquoted:
+        # plain unless YAML 1.1 (Ansible) would read something else than a string: yes, off, null, 1:20, 012, ...
+        return DoubleQuotedScalarString(value) if _yaml11_ambiguous(value) else value
     if isinstance(old, ScalarString):
         return type(old)(value)
     return DoubleQuotedScalarString(value)
@@ -133,8 +157,11 @@ class Engine:
             raise ValueError(f"registered as collection and singleton: {', '.join(sorted(both))}")
         for c in self._editables():
             for ref in c.refs:
-                if ref.target not in self.collections:
-                    raise ValueError(f"{c.key}: {ref.field} refers to {ref.target!r}, which is not a collection")
+                for t in ref.targets:
+                    if t not in self.collections:
+                        raise ValueError(f"{c.key}: {ref.field} refers to {t!r}, which is not a collection")
+            if isinstance(c, Collection) and c.positioned and c.scope and c.scope not in c.keys:
+                raise ValueError(f"{c.key}: scope {c.scope!r} is not one of its keys")
 
     def _emit(self, action: str, outcome: str, detail: Any = None) -> None:
         if self.audit_hook:
@@ -188,7 +215,7 @@ class Engine:
         """Inventory keys that decide the desired state (the digest covers their files)."""
         keys = {k for r in self.resources for k in r.reads} | {CLEANUP_KEY}
         for c in self._editables():
-            keys |= {c.key} | {ref.target for ref in c.refs}
+            keys |= {c.key} | {t for ref in c.refs for t in ref.targets}
         return sorted(keys)
 
     def _view(self, inv: Inventory | None = None, **override: Any) -> dict[str, Any]:
@@ -286,18 +313,20 @@ class Engine:
 
     def _who(self, coll: Collection | Singleton, obj: dict[str, Any]) -> str:
         label = self._label(coll.key)
-        return label if isinstance(coll, Singleton) else f"{label} {obj.get('name')!r}"
+        if isinstance(coll, Singleton):
+            return label
+        return f"{label} {obj.get('name')!r}" + (f" ({coll.scope_of(obj)})" if coll.scope else "")
 
     def _check_outgoing(self, coll: Collection | Singleton, obj: dict[str, Any],
                         inv_view: dict[str, Any]) -> list[str]:
         """References of one object to names that do not exist."""
         errors = []
         for ref in coll.refs:
-            known = {o.get("name") for o in inv_view.get(ref.target) or []}
+            known = {o.get("name") for t in ref.targets for o in inv_view.get(t) or [] if isinstance(o, dict)}
             for v in self._refs_of(obj, ref.field):
                 if v not in known:  # the name is not echoed: it may be any input
                     errors.append(f"{self._who(coll, obj)}: {ref.field} refers to an unknown "
-                                  f"{self._label(ref.target)}")
+                                  f"{' or '.join(self._label(t) for t in ref.targets)}")
         return errors
 
     def _check_incoming(self, key: str, name: str, inv_view: dict[str, Any]) -> list[str]:
@@ -305,7 +334,7 @@ class Engine:
         errors = []
         for coll in self._editables():
             for ref in coll.refs:
-                if ref.target != key:
+                if key not in ref.targets:
                     continue
                 for o in self._objects(coll, inv_view):
                     if (coll.key, o.get("name")) != (key, name) and name in self._refs_of(o, ref.field):
@@ -317,11 +346,49 @@ class Engine:
         return [e for c in self._editables() for o in self._objects(c, inv_view)
                 for e in self._check_outgoing(c, o, inv_view)]
 
-    def upsert(self, key: str, name: str, fields: dict[str, Any]) -> dict[str, Any]:
-        """Create or patch an object; a field set to None is removed."""
+    def _identity(self, coll: Collection, name: str, scope: str | None) -> Callable[[Any], bool]:
+        """Matcher of the object (name, and the scope for scoped collections)."""
+        if not coll.scope:
+            if scope is not None:
+                raise InventoryError(f"{self._label(coll.key)}s have no scope")
+            return lambda r: isinstance(r, dict) and r.get("name") == name
+        if not scope:
+            raise InventoryError(f"{coll.scope} is required")
+        scope = scope.lower()
+        return lambda r: isinstance(r, dict) and r.get("name") == name and coll.scope_of(r) == scope
+
+    def _position(self, coll: Collection, items: list[Any], obj: dict[str, Any], position: str) -> int:
+        """Index in `items` (the list without `obj`) where `obj` goes: first, last, before:<name> or after:<name>,
+        relative to the objects of its scope."""
+        scope = coll.scope_of(obj)
+        mine = [i for i, r in enumerate(items) if isinstance(r, dict) and coll.scope_of(r) == scope]
+        kind, _, other = position.partition(":")
+        if position == "first":
+            return mine[0] if mine else len(items)
+        if position == "last":
+            return mine[-1] + 1 if mine else len(items)
+        if kind not in ("before", "after") or not other:
+            raise InventoryError("position must be first, last, before:<name> or after:<name>")
+        if other == obj.get("name"):
+            raise InventoryError("position refers to the object itself")
+        at = next((i for i in mine if items[i].get("name") == other), None)
+        if at is None:  # not echoed: input
+            where = f" with {coll.scope} {scope}" if coll.scope else ""
+            raise InventoryError(f"position refers to an unknown {self._label(coll.key)}{where}")
+        return at if kind == "before" else at + 1
+
+    def upsert(self, key: str, name: str, fields: dict[str, Any], scope: str | None = None,
+               position: str | None = None) -> dict[str, Any]:
+        """Create or patch an object; a field set to None is removed. Scoped collections need `scope`;
+        positioned ones need `position` for a new object (for an existing one it moves it)."""
         coll = self._collection(key)
         if not name:
             raise InventoryError("name is required")
+        if position is not None and not coll.positioned:
+            raise InventoryError(f"{self._label(key)}s have no order; position is not supported")
+        refuse_templates({"name": name, **({coll.scope: scope} if coll.scope and scope else {}), **fields},
+                         ("name", *coll.keys))
+        same = self._identity(coll, name, scope)
         fields = dict(fields)
         if fields.pop("name", name) != name:
             raise InventoryError("renaming is not supported; create the new object and delete the old one "
@@ -329,9 +396,16 @@ class Engine:
         with self.lock:
             self.inv.reload()
             items = plain(self.inv.get(key) or [])
-            existing = next((r for r in items if r.get("name") == name), None)
+            existing = next((r for r in items if same(r)), None)
+            if coll.scope and coll.scope in fields:
+                new_scope = fields.pop(coll.scope)
+                if new_scope is None or str(new_scope).lower() != str(scope).lower():
+                    raise InventoryError(f"{coll.scope} cannot be changed; create the new object and delete the old one")
+            if existing is None and coll.positioned and position is None:
+                raise InventoryError("position is required for a new object: first, last, before:<name> or after:<name>")
             fields = _unmask(fields, existing)
-            merged = dict(existing or {"name": name, **coll.defaults})
+            merged = dict(existing or {"name": name, **({coll.scope: str(scope).lower()} if coll.scope else {}),
+                                       **coll.defaults})
             for k, v in fields.items():
                 if v is None:
                     merged.pop(k, None)
@@ -339,7 +413,14 @@ class Engine:
                     merged[k] = v
                     if k in coll.exclusive:
                         merged.pop(coll.exclusive[k], None)
-            after = [merged if r.get("name") == name else r for r in items] + ([] if existing else [merged])
+            rest = [r for r in items if not same(r)]
+            if position is not None:
+                at = self._position(coll, rest, merged, position)
+            elif existing is not None:
+                at = items.index(existing)
+            else:
+                at = len(rest)
+            after = rest[:at] + [merged] + rest[at:]
             try:
                 refs = self._check_outgoing(coll, merged, self._view(**{key: after}))
                 if refs:
@@ -351,38 +432,69 @@ class Engine:
                 raise
 
             def mutate(seq: list[Any]) -> None:
-                for item in seq:
-                    if item.get("name") == name:
-                        for k in list(item.keys()):
-                            if k not in merged:
-                                del item[k]
-                        for k, v in merged.items():
-                            if k not in item or plain(item[k]) != v:
-                                item[k] = _styled(coll, k, v, item.get(k))
+                item = next((x for x in seq if same(x)), None)
+                if item is None:
+                    order = {k: i for i, k in enumerate(coll.keys)}
+                    item = {k: _styled(coll, k, merged[k], None)
+                            for k in sorted(merged, key=lambda k: order.get(k, len(order)))}
+                else:
+                    for k in list(item.keys()):
+                        if k not in merged:
+                            del item[k]
+                    for k, v in merged.items():
+                        if k not in item or plain(item[k]) != v:
+                            item[k] = _styled(coll, k, v, item.get(k))
+                    if position is None:
                         return
-                order = {k: i for i, k in enumerate(coll.keys)}
-                seq.append({k: _styled(coll, k, merged[k], None)
-                            for k in sorted(merged, key=lambda k: order.get(k, len(order)))})
+                    seq.remove(item)
+                seq.insert(at, item)
 
             path = self._edit(coll, lambda: self.inv.edit_list(key, coll.file, mutate))
             return {"action": "updated" if existing else "created", "file": path.name, "item": mask(merged)}
 
-    def delete(self, key: str, name: str) -> dict[str, Any]:
+    def move(self, key: str, name: str, position: str, scope: str | None = None) -> dict[str, Any]:
+        """Move an object of a positioned collection (first, last, before:<name>, after:<name>)."""
         coll = self._collection(key)
+        if not coll.positioned:
+            raise InventoryError(f"{self._label(key)}s have no order")
+        same = self._identity(coll, name, scope)
         with self.lock:
             self.inv.reload()
             items = plain(self.inv.get(key) or [])
-            if not any(r.get("name") == name for r in items):
+            existing = next((r for r in items if same(r)), None)
+            if existing is None:
+                raise NotFoundError(f"{self._label(key)} not found")
+            rest = [r for r in items if not same(r)]
+            at = self._position(coll, rest, existing, position)
+            path = self.inv.file_for(key, coll.file)
+            if at != items.index(existing):
+                self._check(key, rest[:at] + [existing] + rest[at:], guards=False)
+
+                def mutate(seq: list[Any]) -> None:
+                    item = next(x for x in seq if same(x))
+                    seq.remove(item)
+                    seq.insert(at, item)
+
+                path = self._edit(coll, lambda: self.inv.edit_list(key, coll.file, mutate))
+            return {"action": "moved", "file": path.name, "name": name}
+
+    def delete(self, key: str, name: str, scope: str | None = None) -> dict[str, Any]:
+        coll = self._collection(key)
+        same = self._identity(coll, name, scope)
+        with self.lock:
+            self.inv.reload()
+            items = plain(self.inv.get(key) or [])
+            if not any(same(r) for r in items):
                 raise NotFoundError(f"{self._label(key)} not found")
             used = self._check_incoming(key, name, self._view())
             if used:
                 raise DanglingReference(f"{self._label(key)} {name!r} is still referenced by {', '.join(used)}")
             # a removal cannot break a guard, but can leave a dangling reference the resources know of
-            self._check(key, [r for r in items if r.get("name") != name], guards=False)
+            self._check(key, [r for r in items if not same(r)], guards=False)
 
             def mutate(seq: list[Any]) -> None:
                 for i, item in enumerate(seq):
-                    if item.get("name") == name:
+                    if same(item):
                         del seq[i]
                         return
 
@@ -408,6 +520,7 @@ class Engine:
         """Patch the mapping (a field set to None is removed), or replace it: then omitted secrets are kept
         (write-only; remove one with None). Nested values are replaced as a whole, keeping their secrets."""
         s = self._singleton(key)
+        refuse_templates(fields, s.keys)
         with self.lock:
             self.inv.reload()
             existing = plain(self.inv.get(key))
@@ -470,14 +583,17 @@ class Engine:
         if dangling:
             raise DanglingReference("; ".join(dangling))
         cleanup = bool(view[CLEANUP_KEY]) if cleanup is None else cleanup
-        changes, violations = [], []
+        changes, violations, warnings = [], [], []
         for r in ordered(self.resources):
             if only is not None and r.name not in only:
                 continue
             c, v = r.plan(client, view, self.guards, cleanup)
             changes += c
             violations += v
-        return {"changes": changes, "violations": violations}
+            warn = getattr(r, "warnings", None)  # optional: non-blocking findings
+            if warn is not None:
+                warnings += warn(view)
+        return {"changes": changes, "violations": violations, "warnings": warnings}
 
     def _make_plan(self, inv: Inventory, source: str) -> dict[str, Any]:
         settings = controller_settings(inv, self.controller_overrides)
@@ -494,6 +610,7 @@ class Engine:
             "resources": [r.name for r in ordered(self.resources)],
             "changes": [c.to_dict() for c in result["changes"]],
             "violations": result["violations"],
+            "warnings": result["warnings"],
             "pending_files": self.pending()["files"] if source == "working" else [],
         }
         self.plans[plan["id"]] = plan
@@ -523,8 +640,8 @@ class Engine:
         inline = {r.name for r in order if getattr(r, "inline_deletes", False)}
         return [(r, False) for r in order] + [(r, True) for r in reversed(order) if r.name not in inline]
 
-    def _run_changes(self, client: OmadaClient, changes: list[Any]) -> list[dict[str, Any]]:
-        ctx = ApplyContext(client, self.resources)
+    def _run_changes(self, client: OmadaClient, changes: list[Any], rollback: bool = False) -> list[dict[str, Any]]:
+        ctx = ApplyContext(client, self.resources, rollback)
         inline = {r.name for r in self.resources if getattr(r, "inline_deletes", False)}
         applied: list[dict[str, Any]] = []
         for r, deletes in self._phases():
@@ -589,8 +706,10 @@ class Engine:
     def _auto_rollback(self, failure: ApplyError) -> dict[str, Any]:
         """Restore the objects the failed apply touched (applied, or possibly partly written) to git HEAD.
         Nothing else changes: other differences from HEAD (hand edits applied but not committed, objects the
-        apply never touched) stay, and a delete only undoes a create of the failed apply. Never raises."""
-        out: dict[str, Any] = {"status": "failed", "applied": [], "failed": None, "error": None}
+        apply never touched) stay, and a delete only undoes a create of the failed apply. Exception: the order of
+        an ordered scope (firewall rules of one acl_type) is restored to HEAD when the apply touched a rule of it,
+        which may also move untouched rules. Never raises."""
+        out: dict[str, Any] = {"status": "failed", "applied": [], "failed": None, "error": None, "warnings": []}
         touched = failure.applied + failure.uncertain
 
         def keys(cs: list[dict[str, Any]]) -> set[tuple[str, str, str]]:
@@ -600,6 +719,12 @@ class Engine:
                     | {(c["resource"], "id", c["id"]) for c in cs if c.get("id")})
 
         scope = keys(touched)
+
+        def reorders(c: Any) -> bool:
+            # a reorder is named by its scope (e.g. the acl_type); in scope when an object of it was touched
+            return c.action == "reorder" and any(
+                t["resource"] == c.resource and t["name"].startswith(c.name + "/") for t in touched)
+
         created = keys([c for c in touched if c["action"] == "create"])
         resources = {c["resource"] for c in touched}
         try:
@@ -617,23 +742,32 @@ class Engine:
                     with self.client_factory(settings) as client:
                         # cleanup on: undo a create even when HEAD has omada_auto_cleanup off
                         result = self._compute(client, head, only=resources, cleanup=True)
-                        changes = [c for c in result["changes"] if keys([c.to_dict()]) & scope
+                        changes = [c for c in result["changes"] if (keys([c.to_dict()]) & scope or reorders(c))
                                    and (c.action != "delete" or keys([c.to_dict()]) & created)]
                         if result["violations"]:
                             out["error"] = ("the committed inventory violates guards: "
                                             + "; ".join(result["violations"]))
                         else:
                             try:
-                                out["applied"] = self._run_changes(client, changes)
+                                out["applied"] = self._run_changes(client, changes, rollback=True)
                                 out["status"] = "success"
                             except ApplyError as e:
                                 out.update(applied=e.applied, failed=e.failed, error=str(e))
+                            # objects HEAD cannot remove (e.g. IPv6 groups are never deleted): reported, the
+                            # status stays
+                            view = self._view(head)
+                            for r in self.resources:
+                                hook = getattr(r, "rollback_leftovers", None)
+                                mine = [c for c in touched if c["resource"] == r.name and c["action"] == "create"]
+                                if hook is not None and mine:
+                                    out["warnings"] += hook(view, mine)
         except Exception as e:  # noqa: BLE001 - the original failure is what the caller must see
             out["error"] = f"{type(e).__name__}: {e}"
         if out["error"]:
             out["error"] = self.scrub(out["error"])
+        out["warnings"] = [self.scrub(w) for w in out["warnings"]]
         self._emit("auto_rollback", "ok" if out["status"] == "success" else "error",
-                   {k: out[k] for k in ("status", "error")} | {"applied": [(c["action"], c["name"]) for c in out["applied"]],
+                   {k: out[k] for k in ("status", "error", "warnings")} | {"applied": [(c["action"], c["name"]) for c in out["applied"]],
                                                                 "failed": out["failed"] and out["failed"]["name"]})
         return out
 

@@ -14,6 +14,11 @@ class Ref:
 
     field: str
     target: str  # inventory key of the referenced list (never a Singleton)
+    also: tuple[str, ...] = ()  # further lists: a name may be in any of them (e.g. IP groups or IP-Port groups)
+
+    @property
+    def targets(self) -> tuple[str, ...]:
+        return (self.target, *self.also)
 
 
 @dataclass(frozen=True)
@@ -28,6 +33,15 @@ class Collection:
     unquoted: frozenset[str] = frozenset()                   # string values written without quotes
     refs: tuple[Ref, ...] = ()                               # references to other collections
     label: str = ""                                          # singular name in messages (default: the key)
+    # Objects are identified by (scope field, name) instead of the name alone (e.g. ACLs: names are unique per
+    # acl_type); a missing scope field means scope_default. The scope of an object cannot be changed.
+    scope: str = ""
+    scope_default: str = ""
+    # The list order matters (within a scope): a new object needs a position, objects can be moved.
+    positioned: bool = False
+
+    def scope_of(self, obj: dict[str, Any]) -> str:
+        return str(obj.get(self.scope) or self.scope_default).lower() if self.scope else ""
 
 
 @dataclass(frozen=True)
@@ -48,8 +62,10 @@ class ApplyContext:
     """Per-apply state: lets a resource resolve the controller id of an object by (resource, name).
     Plans keep references as names; ids are looked up here, including objects created earlier in the same apply."""
 
-    def __init__(self, client: OmadaClient, resources: "list[Resource]"):
+    def __init__(self, client: OmadaClient, resources: "list[Resource]", rollback: bool = False):
         self.client = client
+        # automatic rollback: the changes are a subset of a plan (e.g. a reorder without the creates it expects)
+        self.rollback = rollback
         self._resources = {r.name: r for r in resources}
         self._ids: dict[str, dict[str, str]] = {}
 
@@ -116,7 +132,10 @@ def ordered(resources: "list[Resource]") -> "list[Resource]":
 
 class Resource(Protocol):
     """One controller object type. `inv` holds plain values of the inventory keys listed in `reads`.
-    Optional (see BaseResource): `requires`, `inline_deletes`; `ids(client) -> {name: id}` for ApplyContext."""
+    Optional (see BaseResource): `requires`, `inline_deletes`; `ids(client) -> {name: id}` for ApplyContext;
+    `warnings(inv) -> list[str]`: non-blocking findings shown in the plan (unlike violations);
+    `rollback_leftovers(head_inv, created) -> list[str]`: creates of a failed apply (change dicts) that the
+    automatic rollback cannot undo, reported as rollback warnings."""
 
     name: str
     reads: tuple[str, ...]

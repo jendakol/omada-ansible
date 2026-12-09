@@ -16,7 +16,7 @@ record() { # name status
 }
 
 syntax_check() { # playbook path relative to tests/ (the ansible.cfg dir)
-    docker run --rm --network none --user "$UIDGID" \
+    docker run --rm --name omada-ansible-check-syntax --network none --user "$UIDGID" \
         -e ANSIBLE_CONFIG=/ansible/tests/ansible.cfg \
         -e ANSIBLE_LOCAL_TEMP=/tmp -e ANSIBLE_REMOTE_TEMP=/tmp \
         -v "$REPO":/ansible -w /ansible/tests \
@@ -63,7 +63,7 @@ RUN apt-get update \
 EOF
 
 # Copy the source out of the bind mount so setuptools never writes into the worktree.
-if docker run --rm --network bridge --user "$UIDGID" \
+if docker run --rm --name omada-ansible-check-pytest --network bridge --user "$UIDGID" \
     -e HOME=/tmp -e PYTHONDONTWRITEBYTECODE=1 \
     -v "$REPO/service":/src:ro \
     "$PYTEST_IMAGE" \

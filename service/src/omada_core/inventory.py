@@ -36,6 +36,30 @@ def _yaml() -> YAML:
     return y
 
 
+JINJA = ("{{", "{%", "{#")
+
+
+def has_template(value: Any) -> bool:
+    """A string (or any key or string nested in dicts/lists) Ansible would evaluate as Jinja."""
+    if isinstance(value, str):
+        return any(m in value for m in JINJA)
+    if isinstance(value, dict):
+        return any(has_template(k) or has_template(v) for k, v in value.items())
+    if isinstance(value, list):
+        return any(has_template(v) for v in value)
+    return False
+
+
+def refuse_templates(fields: dict[str, Any], known: tuple[str, ...]) -> None:
+    """InventoryError for Jinja markers in values written to the inventory (Ansible would render them).
+    Names only the top-level field (when it is a known one), never the value."""
+    for k, v in fields.items():
+        if has_template(k) or has_template(v):
+            what = k if k in known else "a field"
+            raise InventoryError(f"{what}: '{{{{', '{{%' and '{{#' are not allowed (Ansible would evaluate them "
+                                 "as a Jinja template)")
+
+
 class Inventory:
     """Merged top-level vars of group_vars/all; remembers which file owns which key.
 
@@ -192,8 +216,10 @@ def _get_tail(node: Any) -> str | None:
     tok = (items.get(k) or [None] * 4)[pos]
     if tok is None:
         return None
-    items[k][pos] = None
-    return tok.value[1:] if tok.value.startswith("\n") else tok.value
+    eol, _, below = tok.value.partition("\n")
+    # the eol comment of the last scalar stays with it; only the block below moves
+    items[k][pos] = CommentToken(eol + "\n", tok.start_mark, None) if eol else None
+    return below
 
 
 def _set_tail(node: Any, text: str | None) -> None:
@@ -204,30 +230,73 @@ def _set_tail(node: Any, text: str | None) -> None:
     entry = items.setdefault(k, [None] * 4)
     while len(entry) < 4:
         entry.append(None)
-    entry[pos] = CommentToken("\n" + text, CommentMark(0), None)
+    eol = entry[pos].value.partition("\n")[0] if entry[pos] is not None else ""
+    entry[pos] = CommentToken(eol + "\n" + text, entry[pos].start_mark if eol else CommentMark(0), None)
+
+
+def commented(v: Any) -> Any:
+    """Plain dicts/lists (new objects) as ruamel containers, so comments can hang on nested values too."""
+    if isinstance(v, dict) and not isinstance(v, CommentedMap):
+        return CommentedMap((k, commented(x)) for k, x in v.items())
+    if isinstance(v, list) and not isinstance(v, CommentedSeq):
+        return CommentedSeq(commented(x) for x in v)
+    return v
+
+
+def _toks_text(toks: Any) -> str:
+    """Comment tokens as text, each comment line indented as in the file."""
+    out = ""
+    for t in toks or []:
+        if t is not None:
+            first, sep, rest = t.value.partition("\n")
+            out += (" " * t.start_mark.column + first if first.strip() else first) + sep + rest
+    return out
+
+
+def _text_toks(text: str) -> list[CommentToken]:
+    return [CommentToken(line.lstrip(" ") + "\n", CommentMark(_indent(line)), None) if line.strip()
+            else CommentToken("\n", CommentMark(0), None) for line in text.splitlines()]
+
+
+def _flow_end(node: Any) -> bool:
+    """The item ends with a flow-style (or empty) container: ruamel then keeps the comments below it on the
+    sequence (as the next item's pre-comment, or the sequence's end comment), not on a scalar."""
+    if isinstance(node, CommentedMap) and len(node):
+        v = node[list(node.keys())[-1]]
+    elif isinstance(node, CommentedSeq) and len(node):
+        v = node[-1]
+    else:
+        return False
+    return _flow_end(v) if _block(v) else isinstance(v, (CommentedMap, CommentedSeq))
 
 
 def _edit_seq_keeping_comments(data: Any, key: str, fn: Callable[[list[Any]], None]) -> None:
+    """Let `fn` mutate data[key] (a list of mappings), keeping the comment block above each item with the item
+    (also when items move) and the block after the list at its end."""
     seq = data[key]
     before = list(seq)
-    # headers[i] = comment block above item i (i > 0); trailer = block after the last item
-    headers: dict[int, str | None] = {}
-    tails = [_get_tail(item) for item in before]
-    for i in range(1, len(before)):
-        headers[id(before[i])] = tails[i - 1]
-    trailer = tails[-1] if tails else None
+    # heads: comment block above each item (with its blank lines); None = nothing, not even a blank line
+    heads: dict[int, str | None] = {}
+    trailer: str | None = None
+    if before:
+        # above item 0: on the parent key; it follows the item when the item moves down
+        heads[id(before[0])] = "\n" + _toks_text((data.ca.items.get(key) or [None] * 4)[3])
+        for i, item in enumerate(before):
+            below = _get_tail(item)
+            entry = seq.ca.items.get(i)
+            pre = entry[1] if entry and len(entry) > 1 else None
+            if pre:
+                entry[1] = None
+                heads[id(item)] = (heads.get(id(item)) or "") + _toks_text(pre)
+            if i + 1 < len(before):
+                heads[id(before[i + 1])] = below
+            else:
+                trailer = below
+        if seq.ca.end:
+            trailer, seq.ca.end = (trailer or "") + _toks_text(seq.ca.end), []
     first_id = id(before[0]) if before else None
-    # after a flow-style value ruamel keeps the block above the next item as that item's pre-comment
-    pre: dict[int, Any] = {}
-    for i, item in enumerate(before):
-        entry = seq.ca.items.get(i)
-        if entry and len(entry) > 1 and entry[1]:
-            pre[id(item)], entry[1] = entry[1], None
     fn(seq)
     after = list(seq)
-    for i, item in enumerate(after):
-        if id(item) in pre:
-            seq.ca.items.setdefault(i, [None] * 4)[1] = pre[id(item)]
     if not before:
         seq.fa.set_block_style()  # an emptied list is stored as `[]`
     elif not after:
@@ -240,21 +309,30 @@ def _edit_seq_keeping_comments(data: Any, key: str, fn: Callable[[list[Any]], No
         return
     for i, item in enumerate(after):
         if not isinstance(item, CommentedMap):
-            item = seq[i] = CommentedMap(item)
-            after[i] = item
-        if i + 1 < len(after):
-            nxt = after[i + 1]
-            # a new item (or one moved up from position 0) gets a blank line above it
-            _set_tail(item, headers.get(id(nxt), "\n") if id(nxt) != first_id else "\n")
+            item = seq[i] = after[i] = commented(item)
+        if i == 0:
+            continue
+        # a new item gets a blank line above it
+        text = heads.get(id(item), "\n")
+        if text is None:
+            continue
+        if _flow_end(after[i - 1]):
+            seq.ca.items.setdefault(i, [None] * 4)[1] = _text_toks(text)
         else:
-            _set_tail(item, trailer if trailer is not None else None)
-    if before and after and id(after[0]) != first_id:
-        # the first item was removed: its header (on the parent key) now belongs to nothing;
+            _set_tail(after[i - 1], text)
+    if trailer is not None:
+        if _flow_end(after[-1]):
+            if seq.ca.comment is None:
+                seq.ca.comment = [None, None]  # the end comment is dumped only with a comment list
+            seq.ca.end = _text_toks(trailer)
+        else:
+            _set_tail(after[-1], trailer)
+    if id(after[0]) != first_id:
+        # another item is first now: the old first item's header went with it (or with its removal);
         # promote the new first item's own header in its place
-        new_head = headers.get(id(after[0]))
-        text = (new_head or "").strip("\n")
+        text = (heads.get(id(after[0])) or "").strip("\n")
         toks = [CommentToken(text.strip() + "\n", CommentMark(_indent(text)), None)] if text else None
-        seq.ca.comment = [None, toks] if toks else None
+        seq.ca.comment = [(seq.ca.comment or [None])[0], toks]
         data.ca.items.setdefault(key, [None] * 4)[3] = toks
 
 
@@ -479,7 +557,7 @@ def controller_settings(inv: Inventory, overrides: dict[str, Any] | None = None)
     missing = [k for k, v in s.items() if v in (None, "")]
     if missing:
         raise InventoryError(f"controller settings missing: {', '.join(missing)}")
-    opaque = [k for k, v in s.items() if not isinstance(v, (str, bool)) or "{{" in str(v)]
+    opaque = [k for k, v in s.items() if not isinstance(v, (str, bool)) or has_template(v)]
     if opaque:
         raise InventoryError(f"controller settings {', '.join(opaque)} are templates or vault values in the "
                              "inventory; set them under controller: in the service config")
