@@ -9,7 +9,8 @@ from . import dhcp
 from . import ip_groups as ipg
 from .changes import ApplyError, Change, DanglingReference, InventoryError
 from .client import OmadaClient, OmadaError
-from .resource import ApplyContext, BaseResource, Collection, Ref
+from .resource import (NEW, VLANS_KEY, ApplyContext, BaseResource, Collection, Ref, networks_for_plan, placeholder,
+                       resolve_id)
 
 KEY = "firewall_acl_rules"
 RESOURCE = KEY
@@ -42,8 +43,7 @@ KEYS = ("name", "acl_type", "action", "enabled", "protocols",
         "destination_type", "destination_vlans", "destination_networks", "destination_ip_groups", "destination_ids",
         "direction", "bidirectional", "enable_logging", "binding_type", "custom_acl_ports", "ether_type", "mirror")
 DIRECTION_KEYS = ("lan_to_lan", "lan_to_wan", "wan_in_ids", "wan_in", "vpn_in_ids", "vpn_in")
-# Group ids of groups the same apply creates: resolved by ApplyContext.id_of at apply time.
-NEW = "new:"
+# Ids of groups and VLANs the same apply creates are placeholders (resource.NEW): resolved at apply time.
 MIRROR_TYPES = ("eap", "switch")
 PREFIXES = ("eap-", "switch-", "gateway-")
 HEX4 = re.compile(r"^[0-9A-Fa-f]{4}$")
@@ -56,10 +56,6 @@ def _truthy(v: Any) -> bool:
 def label(acl_type: str, name: str) -> str:
     """Change name of a rule."""
     return f"{acl_type}/{name}"
-
-
-def placeholder(resource: str, name: str) -> str:
-    return f"{NEW}{resource}:{name}"
 
 
 def _endpoint(rule: dict[str, Any], side: str, direction: dict[str, Any], ctx: dict[str, Any]) -> tuple[int, list]:
@@ -413,8 +409,7 @@ def _resolve(body: dict[str, Any], ctx: ApplyContext) -> dict[str, Any]:
     for side in ("source", "destination"):
         ids = body[side + "Ids"]
         if any(isinstance(i, str) and i.startswith(NEW) for i in ids):
-            out[side + "Ids"] = [ctx.id_of(*i[len(NEW):].split(":", 1)) if isinstance(i, str) and i.startswith(NEW)
-                                 else i for i in ids]
+            out[side + "Ids"] = [resolve_id(i, ctx) for i in ids]
     return out
 
 
@@ -457,7 +452,7 @@ def apply(client: OmadaClient, changes: list[Change], ctx: ApplyContext) -> list
 
 class AclRules(BaseResource):
     name = RESOURCE
-    reads = (KEY, ipg.IP_KEY, ipg.PORT_KEY)
+    reads = (KEY, ipg.IP_KEY, ipg.PORT_KEY, VLANS_KEY)
     requires = (ipg.IP_KEY, ipg.PORT_KEY)
 
     def check(self, inv: dict[str, Any], guards: dict[str, Any]) -> list[str]:
@@ -473,7 +468,7 @@ class AclRules(BaseResource):
             return [], []  # not managed: the role leaves the controller alone
         desired_state(inv, offline_ctx(inv))  # input errors before any controller call
         groups = _live_groups(client)
-        ctx = {"networks": client.get_paged(dhcp.NETWORKS_PATH), "groups": _group_ctx(inv, groups),
+        ctx = {"networks": networks_for_plan(client.get_paged(dhcp.NETWORKS_PATH), inv), "groups": _group_ctx(inv, groups),
                "live_ids": {t: {g.get("groupId") for g in groups if g.get("type") == t} for t in (0, 1)},
                "ipgroup_any_id": next((g["groupId"] for g in groups
                                        if g.get("type") == 0 and g.get("name") == "IPGroup_Any"), "")}

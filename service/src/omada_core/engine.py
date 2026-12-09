@@ -23,7 +23,7 @@ from .client import OmadaClient, OmadaError
 from .gitops import Git, GitError
 from .inventory import (HeadInventory, Inventory, commented, controller_settings, merge_map, plain,
                         refuse_templates)
-from .resource import ApplyContext, Collection, Resource, Singleton, ordered
+from .resource import RESOURCES_KEY, ApplyContext, Collection, Ref, Resource, Singleton, ordered
 from .secrets import MASK, is_secret_key, mask, redact_diff, scrub, scrub_obj, secret_values
 
 PLAN_TTL = 15 * 60
@@ -160,6 +160,8 @@ class Engine:
                 for t in ref.targets:
                     if t not in self.collections:
                         raise ValueError(f"{c.key}: {ref.field} refers to {t!r}, which is not a collection")
+                if not ref.by:
+                    raise ValueError(f"{c.key}: {ref.field} names no field to refer by")
             if isinstance(c, Collection) and c.positioned and c.scope and c.scope not in c.keys:
                 raise ValueError(f"{c.key}: scope {c.scope!r} is not one of its keys")
 
@@ -322,22 +324,28 @@ class Engine:
         """References of one object to names that do not exist."""
         errors = []
         for ref in coll.refs:
-            known = {o.get("name") for t in ref.targets for o in inv_view.get(t) or [] if isinstance(o, dict)}
+            known = {i for t in ref.targets for o in inv_view.get(t) or [] if isinstance(o, dict)
+                     for i in ref.idents(o)}
             for v in self._refs_of(obj, ref.field):
                 if v not in known:  # the name is not echoed: it may be any input
                     errors.append(f"{self._who(coll, obj)}: {ref.field} refers to an unknown "
                                   f"{' or '.join(self._label(t) for t in ref.targets)}")
         return errors
 
-    def _check_incoming(self, key: str, name: str, inv_view: dict[str, Any]) -> list[str]:
-        """Objects (of collections and singletons) that still refer to `name` in `key`."""
+    def _check_incoming(self, key: str, name: str, inv_view: dict[str, Any],
+                        lost: Callable[[Ref], set[str]] | None = None) -> list[str]:
+        """Objects (of collections and singletons) that still refer to `name` in `key`, by any of its
+        identifiers (see Ref.by). `lost(ref)`: the identifiers that go away (an edit of the object);
+        default: all of those of the object(s) `name` in inv_view."""
         errors = []
+        targets = [o for o in inv_view.get(key) or [] if isinstance(o, dict) and o.get("name") == name]
         for coll in self._editables():
             for ref in coll.refs:
                 if key not in ref.targets:
                     continue
+                gone = lost(ref) if lost else {i for o in targets for i in ref.idents(o)} | {name}
                 for o in self._objects(coll, inv_view):
-                    if (coll.key, o.get("name")) != (key, name) and name in self._refs_of(o, ref.field):
+                    if (coll.key, o.get("name")) != (key, name) and gone & set(self._refs_of(o, ref.field)):
                         errors.append(f"{self._who(coll, o)} ({ref.field})")
         return errors
 
@@ -423,6 +431,9 @@ class Engine:
             after = rest[:at] + [merged] + rest[at:]
             try:
                 refs = self._check_outgoing(coll, merged, self._view(**{key: after}))
+                if existing is not None:  # an identifier (e.g. a VLAN id) must not change under its referrers
+                    refs += self._check_incoming(key, name, self._view(**{key: after}), lambda ref: (
+                        ref.idents(existing) - ref.idents(merged)))
                 if refs:
                     raise DanglingReference("; ".join(refs))
                 self._check(key, after)
@@ -580,6 +591,7 @@ class Engine:
         """Plan every resource (or those named in `only`); `cleanup` overrides omada_auto_cleanup."""
         view = self._view(inv)
         dangling = self._dangling(view)
+        view[RESOURCES_KEY] = [r.name for r in self.resources]  # dependents plan against VLANs created by the plan
         if dangling:
             raise DanglingReference("; ".join(dangling))
         cleanup = bool(view[CLEANUP_KEY]) if cleanup is None else cleanup

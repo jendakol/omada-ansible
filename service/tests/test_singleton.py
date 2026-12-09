@@ -3,11 +3,13 @@ import json
 
 import pytest
 from conftest import git
-from fake_singleton import KEY, PRIVATE, PSK, SINGLETON, YAML
+from fake_singleton import KEY, PRIVATE, PSK, SINGLETON, YAML, Tunnel
 from test_service import ADMIN, VIEWER, mcp_call
 
 from omada_core import dhcp
-from omada_core.changes import DanglingReference, InventoryError
+from omada_core import engine as eng
+from omada_core.changes import ApplyError, Change, DanglingReference, InventoryError
+from omada_core.client import OmadaError
 from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.resource import Collection, Ref, Singleton
 
@@ -294,3 +296,106 @@ def test_flow_style_lists_keep_the_following_comments(repo, fields, expected):
         assert path.read_text() == expected
     e.reset_object("mc")
     assert path.read_text() == "---\n# Multicast (test fixture)\n\n# next header\nnext: 2\n"
+
+
+# -- a singleton resource with controller state: plan, apply, rollback -------------------------------------
+
+class LiveTunnel(Tunnel):
+    """The tunnel with a "controller" side: `live` is its listen_port; plan = update when the inventory differs."""
+
+    def __init__(self, port=51820):
+        self.live = {"listen_port": port}
+        self.fail_once = False  # the write lands, the call still fails
+
+    def plan(self, client, inv, guards, cleanup):
+        t = inv.get(KEY)
+        violations = self.check(inv, guards)
+        if t is None or t.get("listen_port") in (None, self.live["listen_port"]):
+            return [], violations
+        fields = {"listen_port": [self.live["listen_port"], t["listen_port"]]}
+        payload = {"listen_port": t["listen_port"], "private_key": t.get("private_key")}
+        return [Change("update", self.name, "tunnel", "t-1", fields, payload)], violations
+
+    def apply(self, client, changes, ctx):
+        (c,) = changes
+        self.live["listen_port"] = c.payload["listen_port"]
+        if self.fail_once:
+            self.fail_once = False
+            raise ApplyError(OmadaError("boom", 500), [], c.to_dict())
+        return [c.to_dict()]
+
+
+@pytest.fixture
+def live(e):
+    res = LiveTunnel()
+    e._resources = [*eng.RESOURCES, res]
+    return res
+
+
+def test_singleton_plan_apply_commit(e, live, tunnel_repo):
+    assert e.plan()["changes"] == []
+    e.set_object(KEY, {"listen_port": 51821})
+    plan = e.plan()
+    assert [(c["action"], c["resource"], c["name"]) for c in plan["changes"]] == [("update", "tunnel", "tunnel")]
+    (c,) = plan["changes"]
+    assert c["fields"] == {"listen_port": {"from": 51820, "to": 51821}}
+    assert c["payload"]["private_key"].startswith("***") and PRIVATE not in json.dumps(plan)
+    res = e.apply(plan["id"])
+    assert live.live["listen_port"] == 51821 and res["git"]["committed"]
+    assert git(tunnel_repo["root"], "log", "-1", "--format=%s").strip() == "omada: tunnel update tunnel"
+    assert e.plan()["changes"] == []
+    e.reset_object(KEY)  # not configured: the controller is left alone
+    assert e.plan()["changes"] == []
+
+
+def test_singleton_guard_violation_blocks_apply(e, live, tunnel_repo):
+    tunnel_repo["tunnel"].write_text(YAML.replace("51820", "1234"))  # by hand: edits are guarded, files are not
+    plan = e.plan()
+    assert plan["violations"] == ["tunnel: port 1234 not allowed"]
+    with pytest.raises(GuardError, match="port 1234 not allowed"):
+        e.apply(plan["id"])
+    assert live.live["listen_port"] == 51820
+
+
+def test_failed_singleton_apply_rolls_back_to_head(e, live, tunnel_repo):
+    e.set_object(KEY, {"listen_port": 51821})
+    live.fail_once = True
+    head = git(tunnel_repo["root"], "rev-parse", "HEAD")
+    with pytest.raises(ApplyError, match="update tunnel failed") as err:
+        e.apply(e.plan()["id"])
+    rb = err.value.rollback
+    assert rb["status"] == "success" and [(c["action"], c["name"]) for c in rb["applied"]] == [("update", "tunnel")]
+    assert live.live["listen_port"] == 51820  # HEAD's value
+    assert git(tunnel_repo["root"], "rev-parse", "HEAD") == head and e.pending()["files"]
+    assert PRIVATE not in json.dumps(rb) and PRIVATE not in str(err.value)
+
+
+def test_manual_rollback_plan_restores_the_committed_singleton(e, sclient, live):
+    live.live["listen_port"] = 40000  # drift on the controller
+    e.set_object(KEY, {"listen_port": 51822})  # uncommitted edit: a rollback ignores it
+    plan = e.rollback_plan()
+    assert plan["source"] == "head"
+    assert [c["fields"] for c in plan["changes"]] == [{"listen_port": {"from": 40000, "to": 51820}}]
+    res = e.apply(plan["id"])
+    assert live.live["listen_port"] == 51820 and res["git"]["committed"] is False
+    assert "listen_port: 51822" in text(sclient)  # the working copy is left alone
+
+
+def test_dotted_references_walk_lists_and_mappings():
+    refs = Engine._refs_of
+    assert refs({"peers": [{"device": "a"}, {"device": "b"}, {"name": "c"}]}, "peers.device") == ["a", "b"]
+    assert refs({"peers": {"device": "a"}}, "peers.device") == ["a"]
+    assert refs({"peers": [{"device": ["a", "b"]}]}, "peers.device") == ["a", "b"]
+    assert refs({"peers": None}, "peers.device") == [] and refs({}, "peers.device") == []
+
+
+def test_singleton_refs_follow_edits_and_reset(e):
+    with pytest.raises(DanglingReference, match="device 'nas' is still referenced by tunnel"):
+        e.delete("devices", "nas")
+    e.set_object(KEY, {"peers": [{"name": "laptop", "device": "server"}]}, replace=True)
+    with pytest.raises(DanglingReference, match="tunnel \\(peers.device\\)"):
+        e.delete("devices", "server")
+    e.reset_object(KEY)
+    with pytest.raises(DanglingReference) as err:  # only the port forwards still refer to it
+        e.delete("devices", "server")
+    assert "tunnel" not in str(err.value)

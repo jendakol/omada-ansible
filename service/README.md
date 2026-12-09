@@ -63,6 +63,11 @@ Plans keep references as names. A resource resolves the controller id at apply t
 `ctx.id_of("<resource>", "<name>")` (`ApplyContext`): the ids come from the resource's `ids(client) -> {name: id}`
 (read again after each resource has been applied, so objects created earlier in the same apply are found) and from
 `ctx.remember(...)`. An unknown name fails that change like a failed write.
+Networks of dependents (dhcp, firewall) are resolved at plan time with `resource.networks_for_plan(live, inv)`: the
+controller's networks plus, when a `vlans` resource is registered, the inventory VLANs the plan creates (matched by VLAN
+id; a missing one gets the id placeholder `new:vlans:<name>` and the inventory DHCP range). Apply resolves the
+placeholder with `resource.resolve_id(value, ctx)` -> `ctx.id_of("vlans", name)`. The `vlans` resource, when added,
+must provide `ids()`, remember created ids, and be listed in the `requires` of dhcp and firewall.
 
 ## Rollback
 
@@ -288,7 +293,7 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
 - Secret-named fields are masked as `***` in list/edit responses, audit log, plans and apply results (a plan shows a
   short salted fingerprint so a changed secret is still visible). Detection fails closed: a name containing pass,
   psk, pwd, secret, private, token or cred, or ending in `key`, is a secret, except public keys and a short list of
-  known non-secrets (`ppsk_profile`, `versionPsk`, `pskSetting`, ... in `secrets._NOT_SECRET`).
+  known non-secrets (`ppsk_profile`, `versionPsk`, `pskSetting`, ... in `secrets._NOT_SECRET`). `ppsk` (the list of PPSK entries) is one: names and VLANs stay visible, each `psk` is masked.
 - `pending` masks secrets in the diff by YAML key (both sides of the diff are parsed: the value of a secret key, the
   lines of a block scalar or nested value below it, flow mappings), then scrubs known secret values (inventory as
   loaded and at HEAD, controller password) as a second layer. Error messages, audit records and git errors are
@@ -316,7 +321,9 @@ Adding a resource type (see `omada_core/resource.py`):
   resource that reads that list. State its references with `refs=(Ref("<field>", "<target key>"), ...)` and a
   `label` for messages: a field holding a name or a list of names of another collection (device <-> IP group, IP
   group <-> ACL, PPSK <-> SSID, VLAN <-> ...); `Ref(field, target, also=(...))` when a name may be in any of
-  several lists (ACL groups: `ip_groups` or `ip_port_groups`). The engine then refuses (422) an edit that names an unknown object, a
+  several lists (ACL groups: `ip_groups` or `ip_port_groups`). `Ref(field, target, by=("id",))` matches other fields of the target than the name
+  (compared as text: VLAN ids; `by=("id", "name")` accepts either); changing such an identifier under its referrers is
+  refused like a delete. The engine then refuses (422) an edit that names an unknown object, a
   delete of an object others still refer to ("device 'x' is still referenced by port forward 'y' (forward_device)")
   and a rename (create the new object, repoint, delete the old one); plan also fails on dangling references that
   came in by hand;

@@ -26,7 +26,7 @@ def test_secret_keys(key):
 @pytest.mark.parametrize("key", ["ppsk_profile", "public_key", "publicKey", "name", "bypass", "keyboard",
                                  "external_port", "ssid", "ip", "private_ip", "versionPsk", "encryptionPsk",
                                  "ppskProfileId", "ppsk_profiles", "pskSetting", "ppskSetting", "passthrough",
-                                 "gikRekeyPskEnable", "omada_site_key", "pubkey", "peerPublicKey"])
+                                 "gikRekeyPskEnable", "omada_site_key", "pubkey", "peerPublicKey", "ppsk"])
 def test_not_secret_keys(key):
     assert not is_secret_key(key)
 
@@ -102,3 +102,67 @@ def test_engine_scrubs_inventory_secrets(repo):
     assert e.scrub(f"HTTP 401 for {PW}") == "HTTP 401 for ***"
     e.controller_overrides = {"password": "override-fake"}
     assert e.scrub("x override-fake y") == "x *** y"
+
+
+# -- PPSK entries: the list is not a secret, each `psk` is ---------------------------------------------------
+
+PPSK = {"name": "kids", "ppsk": [{"name": "alice", "vlan": 10, "psk": PW}, {"name": "bob", "vlan": "IoT", "psk": "other-fake"}]}
+
+
+def test_ppsk_list_masks_only_the_passwords():
+    assert mask(PPSK) == {"name": "kids", "ppsk": [{"name": "alice", "vlan": 10, "psk": "***"},
+                                                   {"name": "bob", "vlan": "IoT", "psk": "***"}]}
+    assert secret_values(PPSK) == {PW, "other-fake"}
+    assert PW in json.dumps(PPSK)  # the input is not modified
+
+
+def test_ppsk_password_keys_stay_secret():
+    for key in ("psk", "ppsk_password", "ppskPassword", "wpa_psk"):
+        assert mask({"ppsk": [{key: PW}]}) == {"ppsk": [{key: "***"}]}
+
+
+def test_ppsk_fingerprint_shows_a_changed_password_only():
+    def fp(name, psk):
+        return mask({"ppsk": [{"name": name, "vlan": 10, "psk": psk}]}, True)["ppsk"][0]
+
+    a, same, other = fp("alice", PW), fp("alice", PW), fp("alice", "changed-fake")
+    assert a == same and a["psk"] != other["psk"]
+    assert a["psk"].startswith("***") and len(a["psk"]) > 3 and PW not in json.dumps(a)
+    assert (a["name"], a["vlan"]) == ("alice", 10)
+
+
+def test_ppsk_change_fields_and_payload_show_entries_and_fingerprints():
+    def entries(psk):
+        return [{"name": "alice", "vlan": 10, "psk": psk}, {"name": "bob", "vlan": "IoT", "psk": "other-fake"}]
+
+    change = Change("update", "ppsk_profiles", "kids", "p1", {"ppsk": [entries(PW), entries("changed-fake")]},
+                    {"name": "kids", "ppsk": entries("changed-fake")})
+    d = change.to_dict()
+    old, new = d["fields"]["ppsk"]["from"], d["fields"]["ppsk"]["to"]
+    assert [(e["name"], e["vlan"]) for e in new] == [("alice", 10), ("bob", "IoT")]
+    assert old[0]["psk"] != new[0]["psk"] and old[1]["psk"] == new[1]["psk"]  # only alice's password changed
+    assert all(e["psk"].startswith("***") for e in old + new + d["payload"]["ppsk"])
+    text = json.dumps(d)
+    assert PW not in text and "changed-fake" not in text and "other-fake" not in text
+    assert change.payload["ppsk"][0]["psk"] == "changed-fake"  # what is sent to the controller is untouched
+
+
+def test_ppsk_entries_keep_stored_passwords_when_masked():
+    from omada_core.engine import _restore_secrets
+
+    old = {"ppsk": [{"name": "alice", "vlan": 10, "psk": PW}, {"name": "bob", "vlan": 20, "psk": "other-fake"}]}
+    new = {"ppsk": [{"name": "bob", "vlan": 20, "psk": "***"}, {"name": "alice", "vlan": 11}]}  # as read back
+    assert _restore_secrets(new, old) == {"ppsk": [{"name": "bob", "vlan": 20, "psk": "other-fake"},
+                                                   {"name": "alice", "vlan": 11, "psk": PW}]}
+
+
+def test_ppsk_yaml_diff_masks_the_passwords_only():
+    from omada_core.secrets import redact_diff
+
+    old = f'ppsk:\n  - name: "alice"\n    vlan: 10\n    psk: "{PW}"\n'
+    new = old.replace(PW, "changed-fake")
+    diff = ("--- a/w.yml\n+++ b/w.yml\n@@ -1,4 +1,4 @@\n ppsk:\n   - name: \"alice\"\n     vlan: 10\n"
+            f"-    psk: \"{PW}\"\n+    psk: \"changed-fake\"")
+    out = redact_diff(diff, lambda p: (old, new))
+    assert PW not in out and "changed-fake" not in out
+    assert 'name: "alice"' in out and "vlan: 10" in out

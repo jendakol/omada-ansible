@@ -76,3 +76,74 @@ def test_refs_of_registered_collections():
                     ("firewall_acl_rules", "source_ip_groups", groups),
                     ("firewall_acl_rules", "destination_ip_groups", groups)}
     assert all(c.label for c in engine.COLLECTIONS.values())
+
+
+# -- references by an identifier other than the name (VLAN id) ---------------------------------------------
+
+VLANS = Collection("vlans", "vlans.yml", ("name", "id"), label="VLAN")
+VLAN_RULES = Collection("vlan_rules", "vlan_rules.yml", ("name", "source_vlans", "vlan"), label="VLAN rule",
+                        refs=(Ref("source_vlans", "vlans", by=("id",)), Ref("vlan", "vlans", by=("id", "name"))))
+
+
+@pytest.fixture
+def ev(repo):
+    vars_dir = repo["inv"] / "group_vars/all"
+    (vars_dir / "vlans.yml").write_text('---\nvlans:\n  - name: "Trusted"\n    id: 10\n  - name: "IoT"\n    id: 20\n')
+    (vars_dir / "vlan_rules.yml").write_text(
+        '---\nvlan_rules:\n  - name: "r1"\n    source_vlans: [10]\n    vlan: "IoT"\n')
+    colls = {c.key: c for c in (dhcp.COLLECTION, VLANS, VLAN_RULES)}
+    eng = Engine(str(repo["inv"]), collections=colls, resources=[], client_factory=FakeController())
+    eng.repo = repo
+    return eng
+
+
+def test_vlan_id_references_are_checked(ev):
+    with pytest.raises(DanglingReference, match=r"VLAN rule \(new\): source_vlans refers to an unknown VLAN$"):
+        ev.upsert("vlan_rules", "x", {"source_vlans": [10, 99]})
+    with pytest.raises(DanglingReference, match=r"VLAN rule \(new\): source_vlans refers to an unknown VLAN$"):
+        ev.upsert("vlan_rules", "x", {"source_vlans": ["Trusted"]})  # by id only: the name does not match
+    assert ev.upsert("vlan_rules", "x", {"source_vlans": [10, 20]})["action"] == "created"
+    assert ev.upsert("vlan_rules", "x", {"source_vlans": ["20"]})["action"] == "updated"  # ids compare as text
+
+
+def test_reference_by_id_or_name(ev):
+    for ref in (10, "Trusted", "IoT", 20):
+        assert ev.upsert("vlan_rules", "r1", {"vlan": ref})["action"] == "updated"
+    with pytest.raises(DanglingReference, match=r"VLAN rule 'r1': vlan refers to an unknown VLAN$"):
+        ev.upsert("vlan_rules", "r1", {"vlan": 99})
+
+
+def test_deleting_a_vlan_referenced_by_id_or_name_is_refused(ev):
+    with pytest.raises(DanglingReference, match=r"VLAN 'Trusted' is still referenced by VLAN rule 'r1' "
+                                                r"\(source_vlans\)"):
+        ev.delete("vlans", "Trusted")
+    with pytest.raises(DanglingReference, match=r"VLAN 'IoT' is still referenced by VLAN rule 'r1' \(vlan\)"):
+        ev.delete("vlans", "IoT")
+    ev.delete("vlan_rules", "r1")
+    ev.delete("vlans", "Trusted")
+    ev.delete("vlans", "IoT")
+    assert ev.list_items("vlans") == []
+
+
+def test_changing_the_id_of_a_referenced_vlan_is_refused(ev):
+    with pytest.raises(DanglingReference, match=r"VLAN rule 'r1' \(source_vlans\)"):
+        ev.upsert("vlans", "Trusted", {"id": 11})
+    assert ev.upsert("vlans", "IoT", {"id": 21})["action"] == "updated"  # r1 refers to it by name
+    assert ev.upsert("vlans", "Trusted", {"id": 10})["action"] == "updated"  # unchanged
+    ev.upsert("vlan_rules", "r1", {"source_vlans": [21]})
+    with pytest.raises(DanglingReference):
+        ev.upsert("vlans", "IoT", {"id": 22})
+
+
+def test_hand_edit_to_a_missing_vlan_id_is_caught_at_plan_time(ev):
+    (ev.repo["inv"] / "group_vars/all/vlan_rules.yml").write_text(
+        '---\nvlan_rules:\n  - name: "r1"\n    source_vlans: [10, 77]\n')
+    with pytest.raises(DanglingReference, match=r"VLAN rule 'r1': source_vlans refers to an unknown VLAN$"):
+        ev.plan()
+
+
+def test_ref_without_a_matching_field_is_refused(repo):
+    bad = Collection("vlan_rules", "vlan_rules.yml", ("name", "vlan"), refs=(Ref("vlan", "vlans", by=()),))
+    with pytest.raises(ValueError, match="names no field to refer by"):
+        Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION, "vlans": VLANS,
+                                                             "vlan_rules": bad})

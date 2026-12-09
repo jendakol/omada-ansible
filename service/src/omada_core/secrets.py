@@ -13,7 +13,7 @@ _TOKENS = ("pass", "psk", "pwd", "secret", "private", "token", "cred")
 # known non-secrets (joined lower-case names): references, settings containers, flags, addresses
 _NOT_SECRET = {"ppskprofile", "ppskprofiles", "ppskprofileid", "psksetting", "ppsksetting", "versionpsk",
                "encryptionpsk", "gikrekeypskenable", "passthrough", "bypass", "privateip", "omadasitekey",
-               "wirelessppsk"}
+               "wirelessppsk", "ppsk"}  # "ppsk": the list of PPSK entries (name, vlan, psk); each `psk` is masked
 _SALT = os.urandom(16)  # per process: fingerprints compare within a run but cannot be brute-forced offline
 MIN_SCRUB = 3
 

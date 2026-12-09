@@ -1,5 +1,6 @@
 """Registry types: inventory collections (edited by the service) and controller resources (planned, applied)."""
 
+import ipaddress
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -10,11 +11,18 @@ from .client import OmadaClient, OmadaError
 @dataclass(frozen=True)
 class Ref:
     """Field `field` of each object names objects (a string or a list of strings) of the collection `target`.
-    A dotted field walks nested dicts and lists: "peers.device" is `device` of every item of `peers`."""
+    A dotted field walks nested dicts and lists: "peers.device" is `device` of every item of `peers`.
+    `by` lists the target fields a value may match, compared as strings: ("id",) for VLAN ids (ACL
+    source_vlans), ("id", "name") when either form is accepted (PPSK entries.vlan)."""
 
     field: str
     target: str  # inventory key of the referenced list (never a Singleton)
     also: tuple[str, ...] = ()  # further lists: a name may be in any of them (e.g. IP groups or IP-Port groups)
+    by: tuple[str, ...] = ("name",)
+
+    def idents(self, obj: dict[str, Any]) -> set[str]:
+        """The values by which `obj` (of a target list) can be referenced."""
+        return {str(obj[f]) for f in self.by if obj.get(f) is not None}
 
     @property
     def targets(self) -> tuple[str, ...]:
@@ -56,6 +64,57 @@ class Singleton:
     unquoted: frozenset[str] = frozenset()                   # string values written without quotes (any depth)
     refs: tuple[Ref, ...] = ()                               # references to collections (dotted paths allowed)
     label: str = ""                                          # name in messages (default: the key)
+
+
+# -- networks of dependents (dhcp, firewall, ...) ------------------------------
+
+VLANS_KEY = "vlans"  # inventory key and resource name of the VLANs (a future resource)
+RESOURCES_KEY = "_resources"  # in the plan's inventory view: names of the registered resources
+NEW = "new:"  # id placeholder of an object the same apply creates: "new:<resource>:<name>"
+
+
+def placeholder(resource: str, name: str) -> str:
+    return f"{NEW}{resource}:{name}"
+
+
+def resolve_id(value: Any, ctx: "ApplyContext") -> Any:
+    """A placeholder -> the controller id of the object created earlier in the apply; anything else as it is."""
+    if isinstance(value, str) and value.startswith(NEW):
+        return ctx.id_of(*value[len(NEW):].split(":", 1))
+    return value
+
+
+def _ip_int(value: Any) -> int | None:
+    try:
+        return int(ipaddress.IPv4Address(str(value)))
+    except ValueError:
+        return None
+
+
+def networks_for_plan(live: list[dict[str, Any]], inv: dict[str, Any]) -> list[dict[str, Any]]:
+    """Controller networks plus the inventory VLANs the plan creates, as dependents resolve them (by name or
+    VLAN id). Matching is by VLAN id (as the controller pairs them): a live network the inventory names
+    differently is also found by the inventory name; a missing one is added with the placeholder id of the
+    `vlans` resource and the DHCP range of the inventory. Without a registered `vlans` resource only the
+    controller counts (an unknown VLAN is then an error at plan time, not at apply)."""
+    out = list(live)
+    vlans = inv.get(VLANS_KEY)
+    if VLANS_KEY not in (inv.get(RESOURCES_KEY) or ()) or not isinstance(vlans, list):
+        return out
+    by_id = {str(n.get("vlan")): n for n in live if n.get("vlan") is not None}
+    for v in vlans:
+        if not isinstance(v, dict) or not v.get("name") or v.get("id") is None:
+            continue
+        have = by_id.get(str(v["id"]))
+        if have is not None:
+            if have.get("name") != v["name"]:
+                out.append({**have, "name": v["name"]})
+            continue
+        start, end = _ip_int(v.get("dhcp_range_start")), _ip_int(v.get("dhcp_range_end"))
+        dhcp = {"ipRangeStart": start, "ipRangeEnd": end} if v.get("dhcp_enabled", True) and start and end else {}
+        out.append({"id": placeholder(VLANS_KEY, str(v["name"])), "name": str(v["name"]), "vlan": v["id"],
+                    "dhcpSettings": dhcp})
+    return out
 
 
 class ApplyContext:

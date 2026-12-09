@@ -2,8 +2,10 @@
 import json
 import threading
 
+from conftest import git
 from fake_singleton import KEY, PRIVATE, PSK
 
+from omada_core.changes import Change
 from omada_core.client import OmadaError
 from omada_core.gitops import GitError
 
@@ -269,3 +271,50 @@ def test_plan_errors_do_not_echo_network_names_or_group_ids(sclient):
     r = sclient.post("/api/v1/plan", headers=ADMIN)
     assert r.status_code == 422 and "source_ids: a group id not found" in r.text, r.text
     assert "nope1" not in r.text and "***" not in r.text, r.text
+
+
+# -- plan payloads with secrets (PPSK-shaped) must not reach the state file, commits, audit or responses ----------
+
+PPSK_PSK = "fake-ppsk-secret-0007"
+
+
+class PpskLike:
+    """A resource whose create payload carries nested passwords (as PPSK profiles will)."""
+
+    name = "ppsk_test"
+    reads = ("devices",)
+
+    def check(self, inv, guards):
+        return []
+
+    def plan(self, client, inv, guards, cleanup):
+        entries = [{"name": "alice", "vlan": 10, "psk": PPSK_PSK}]
+        return [Change("create", self.name, "kids", payload={"name": "kids", "ppsk": entries},
+                       fields={"ppsk": [None, entries]})], []
+
+    def apply(self, client, changes, ctx):
+        return [c.to_dict() for c in changes]
+
+
+def test_plan_payload_secrets_stay_out_of_state_commit_audit_and_responses(repo, tmp_path):
+    from conftest import _client
+
+    from omada_core import engine as eng
+    from omada_core.engine import STATE_FILE
+    for c in _client(repo, tmp_path, engine_kw={"resources": [*eng.RESOURCES, PpskLike()]}):
+        c.patch("/api/v1/port-forwards/web", headers=ADMIN, json={"forward_port": "8443"})  # a pending edit
+        state_file = c.engine.git.git_path(STATE_FILE)
+        plan = c.post("/api/v1/plan", headers=ADMIN)
+        state_before = state_file.read_text()  # the file list of the pending edit; no plan data
+        res = c.post("/api/v1/apply", headers=ADMIN, json={"plan_id": plan.json()["id"]})
+        assert res.status_code == 200, res.text
+        (change,) = [x for x in plan.json()["changes"] if x["resource"] == "ppsk_test"]
+        entry = change["payload"]["ppsk"][0]  # name and VLAN readable, the password only as a fingerprint
+        assert (entry["name"], entry["vlan"]) == ("alice", 10) and entry["psk"].startswith("***")
+        assert change["fields"]["ppsk"]["to"][0]["psk"] == entry["psk"]
+        assert "nat_port_forward.yml" in state_before
+        state = state_file.read_text()
+        message = git(repo["root"], "log", "-1", "--format=%B")
+        history = git(repo["root"], "log", "-p", "--all")
+        for text in (plan.text, res.text, c.audit.read_text(), state_before, state, message, history):
+            assert PPSK_PSK not in text

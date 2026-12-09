@@ -7,7 +7,7 @@ from typing import Any
 
 from .changes import ApplyError, Change, InventoryError
 from .client import OmadaClient, OmadaError
-from .resource import ApplyContext, BaseResource, Collection
+from .resource import ApplyContext, BaseResource, Collection, VLANS_KEY, networks_for_plan, resolve_id
 
 RESOURCE = "dhcp"
 DEVICES_KEY = "devices"
@@ -157,20 +157,29 @@ def diff(desired: list[dict[str, Any]], live: list[dict[str, Any]], cleanup: boo
     return changes
 
 
-def fetch(client: OmadaClient) -> dict[str, Any]:
-    return {"live": client.get_paged(PATH), "networks": network_map(client.get_paged(NETWORKS_PATH))}
+def fetch(client: OmadaClient, inv: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Live reservations and networks; the VLANs of `inv` that the plan creates are added to the networks."""
+    nets = client.get_paged(NETWORKS_PATH)
+    return {"live": client.get_paged(PATH), "networks": network_map(networks_for_plan(nets, inv or {}))}
 
 
-def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
+def _body(c: Change, ctx: ApplyContext | None) -> dict[str, Any] | None:
+    """Payload with the network id of a VLAN created in the same apply resolved."""
+    if ctx is None or c.payload is None:
+        return c.payload
+    return {**c.payload, "netId": resolve_id(c.payload.get("netId"), ctx)}
+
+
+def apply(client: OmadaClient, changes: list[Change], ctx: ApplyContext | None = None) -> list[dict[str, Any]]:
     """Deletes first (frees IPs), then updates, then creates."""
     done = []
     rank = {"delete": 0, "update": 1, "create": 2}
     for c in sorted(changes, key=lambda c: rank[c.action]):
         try:
             if c.action == "create":
-                client.site_request("POST", PATH, json=c.payload)
+                client.site_request("POST", PATH, json=_body(c, ctx))
             elif c.action == "update":
-                client.site_request("PUT", f"{PATH}/{c.id}", json=c.payload)
+                client.site_request("PUT", f"{PATH}/{c.id}", json=_body(c, ctx))
             else:
                 client.site_request("DELETE", f"{PATH}/{c.id}")
         except OmadaError as e:
@@ -188,7 +197,7 @@ class Reservations(BaseResource):
     inline_deletes = True  # an IP change is delete + create; apply deletes first so IPs can swap
 
     name = RESOURCE
-    reads = (DEVICES_KEY, MANUAL_KEY)
+    reads = (DEVICES_KEY, MANUAL_KEY, VLANS_KEY)
 
     def check(self, inv: dict[str, Any], guards: dict[str, Any]) -> list[str]:
         desired_state(inv.get(DEVICES_KEY), inv.get(MANUAL_KEY), None)
@@ -198,9 +207,9 @@ class Reservations(BaseResource):
              cleanup: bool) -> tuple[list[Change], list[str]]:
         if not reservations(inv.get(DEVICES_KEY), inv.get(MANUAL_KEY)):
             return [], []
-        state = fetch(client)
+        state = fetch(client, inv)
         desired = desired_state(inv.get(DEVICES_KEY), inv.get(MANUAL_KEY), state["networks"])
         return diff(desired, state["live"], cleanup), []
 
     def apply(self, client: OmadaClient, changes: list[Change], ctx: ApplyContext) -> list[dict[str, Any]]:
-        return apply(client, changes)
+        return apply(client, changes, ctx)
