@@ -2,6 +2,9 @@
 
 This file contains anonymized API request/response examples for reference.
 
+Secrets are returned by the controller (6.3) in clear text: SSID `pskSetting.securityKey`, PPSK `ppsk[].psk`
+(profile detail only), WireGuard `privateKey` and peer `presharedKey`. omada-api masks them in every output.
+
 ## Authentication
 
 ### Get Controller Info
@@ -67,6 +70,34 @@ The wizard response contains the generated device account password.
 ```
 GET /api/v2/sites/{siteId}/setting/lan/networks?currentPage=1&currentPageSize=50
 ```
+
+### OpenAPI v1 with the web session
+VLAN create/update goes through the OpenAPI base, but works with the `/api/v2` login session (cookie
+`TPOMADA_SESSIONID` + `Csrf-Token` header) if the header `omada-request-source: web-local` is added.
+```
+POST /openapi/v1/{omadacId}/sites/{siteId}/networks/param-check
+POST /openapi/v1/{omadacId}/sites/{siteId}/networks/confirm
+PUT  /openapi/v1/{omadacId}/sites/{siteId}/networks/{networkId}/confirm
+Headers: Csrf-Token: <token>, Cookie: TPOMADA_SESSIONID=<session>, omada-request-source: web-local
+
+Body: {
+  "name": "Example", "deviceType": 1, "vlanType": 0, "vlan": 777, "gatewaySubnet": "10.77.7.1/24",
+  "dhcpSettings": {"enable": true, "ipRangePool": [{"ipaddrStart": "10.77.7.1", "ipaddrEnd": "10.77.7.254"}],
+                   "leasetime": 120, "gatewayMode": "auto", "options": [], "dhcpns": "auto"},
+  "upnpLanEnable": false, "igmpSnoopEnable": true, "dhcpGuard": {"enable": false},
+  "dhcpv6Guard": {"enable": false}, "isolation": false
+}
+Response (param-check): {"errorCode": 0, "msg": "Success."}
+```
+| Cookie | Csrf-Token | `omada-request-source` | Result |
+|---|---|---|---|
+| yes | yes | no | HTTP 401, `-44116 Open API Authorized failed, please check whether the input parameters are legal.` |
+| yes | yes | yes | HTTP 200, `errorCode 0` |
+| yes | no | yes | HTTP 200, `-1200` (logged out) |
+| no | yes | yes | HTTP 200, `-1200` (logged out) |
+
+The `-44116` error looks like an auth failure but only means the header is missing. There is no list endpoint
+under OpenAPI (`GET .../networks` and `.../lan/networks` return HTTP 404): read networks via `/api/v2`.
 
 ## WAN
 
@@ -141,6 +172,10 @@ GET /api/v2/sites/{siteId}/setting/wlans?currentPage=1&currentPageSize=50
 ### List SSIDs
 ```
 GET /api/v2/sites/{siteId}/setting/wlans/{wlanId}/ssids?currentPage=1&currentPageSize=50
+
+Response item (excerpt): {
+  "pskSetting": {"securityKey": "<clear text>", "encryptionPsk": 3, "versionPsk": 4, "gikRekeyPskEnable": false}
+}
 ```
 
 ### Update SSID with VLAN
@@ -235,6 +270,13 @@ Response: {
     }
   ]
 }
+```
+The list carries no `ppsk` entries (keys: `id, profileName, ssid, type, resource, rateLimit, expiration`).
+The passwords come only from the detail, in clear text:
+```
+GET /api/v2/sites/{siteId}/setting/profiles/ppsk/{profileId}
+
+Response (excerpt): {"result": {"profileName": "Home-PPSK", "ppsk": [{"name": "k1", "psk": "<clear text>", ...}]}}
 ```
 
 ### Create PPSK Profile
@@ -772,6 +814,8 @@ Body: {
 }
 
 Create response: {"errorCode": 0, "msg": "Success.", "result": "<new-server-id>"}
+
+List item keys: id, name, mtu, listenPort, localIp, status, privateKey (clear text), publicKey (derived)
 ```
 `localIp` is a plain address; CIDR notation is rejected (`-1001 invalid local ip address`).
 
@@ -784,9 +828,15 @@ DELETE /api/v2/sites/{siteId}/setting/wireguard/peer/{peerId}
 
 Body: {
   "name": "<name>", "interfaceId": "<server-id>", "publicKey": "<base64 key>",
-  "allowAddress": ["10.99.0.2/32"], "keepAlive": 25, "status": true
+  "allowAddress": ["10.99.0.2/32"], "keepAlive": 25, "status": true,
+  "presharedKey": "<base64 key>"  # optional
 }
+
+List item keys: id, name, interfaceId, interfaceName, publicKey, allowAddress, keepAlive, status, existDomain,
+presharedKey (clear text, only if one was set)
 ```
+Two peers of one server cannot share a `publicKey`: `-43205 The public key of the WireGuard peer for the same
+interface already exists.` A site without a gateway accepts servers and peers.
 
 ### Delete errors
 Delete calls return HTTP 200 with a non-zero `errorCode` when the object is still referenced, e.g.
