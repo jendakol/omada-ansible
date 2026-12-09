@@ -3,7 +3,7 @@ Secret fields (passwords, keys) must be write-only: only in request models, mark
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, create_model
 
 WRITE_ONLY = {"writeOnly": True}  # json_schema_extra for secret request fields
 
@@ -59,6 +59,12 @@ class DeviceEdit(EditResult):
     item: Device | None = Field(None, description="The device after the edit (created/updated)")
 
 
+def edit_model(model: type[BaseModel]) -> type[EditResult]:
+    """Edit result of a singleton: `item` is the object after the edit."""
+    return create_model(f"{model.__name__}Edit", __base__=EditResult,
+                        item=(model | None, Field(None, description="The object after the edit (created/updated)")))
+
+
 class Pending(BaseModel):
     files: list[str] = Field(description="Inventory files with uncommitted changes")
     diff: str = Field(description="git diff of those files")
@@ -77,7 +83,7 @@ class FieldChange(BaseModel):
 
 class Change(BaseModel):
     action: Literal["create", "update", "delete"]
-    resource: str = Field(description="Resource type: dhcp | port_forward")
+    resource: str = Field(description="Resource type, e.g. dhcp | port_forward")
     name: str
     id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp)")
     fields: dict[str, FieldChange] | None = Field(None, description="Changed fields (update)")
@@ -86,12 +92,15 @@ class Change(BaseModel):
 
 class Plan(BaseModel):
     id: str = Field(description="plan_id for apply; valid for 15 minutes")
+    source: Literal["working", "head"] = Field(
+        description="working: the inventory files as they are; head: the inventory as committed at git HEAD "
+                    "(from POST /rollback)")
     created: float = Field(description="Unix time")
     digest: str = Field(description="Hash of the inventory files the plan was made from")
-    resources: list[str]
+    resources: list[str] = Field(description="Resources in apply order (dependencies first)")
     changes: list[Change]
     violations: list[str] = Field(description="Guard violations; a plan with any cannot be applied")
-    pending_files: list[str] = Field(description="Uncommitted inventory files the plan includes")
+    pending_files: list[str] = Field(description="Uncommitted inventory files the plan includes (none for head)")
 
 
 class GitResult(BaseModel):
@@ -105,14 +114,29 @@ class GitResult(BaseModel):
 
 class ApplyResult(BaseModel):
     plan_id: str
+    source: Literal["working", "head"]
     applied: list[Change]
     duration_s: float
     git: GitResult
 
 
+class Rollback(BaseModel):
+    """Outcome of the automatic rollback after a failed apply: the objects it touched are restored to git HEAD."""
+
+    status: Literal["success", "failed", "unavailable"] = Field(
+        description="success: the touched objects match HEAD; failed: they may be partly changed, or the rollback "
+                    "was not attempted (see error); "
+                    "unavailable: no git, nothing to roll back to")
+    applied: list[Change] = Field(description="Changes the rollback made")
+    failed: Change | None = Field(None, description="The rollback change that failed")
+    error: str | None = Field(None, description="Why the rollback failed or was not attempted")
+
+
 class ApplyFailure(Error):
     applied: list[Change] | None = Field(None, description="Changes already made before the failure")
     failed: Change | None = Field(None, description="The change that failed")
+    rollback: Rollback | None = Field(None, description="Automatic rollback to git HEAD (not for applying a "
+                                                         "rollback plan)")
 
 
 class Health(BaseModel):

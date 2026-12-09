@@ -7,7 +7,7 @@ from typing import Any
 
 from .changes import ApplyError, Change, InventoryError
 from .client import OmadaClient, OmadaError
-from .resource import Collection
+from .resource import ApplyContext, BaseResource, Collection
 
 RESOURCE = "dhcp"
 DEVICES_KEY = "devices"
@@ -23,7 +23,7 @@ def normalize_mac(value: Any) -> str:
     """Controller format: upper case with dashes. Raises ValueError."""
     mac = str(value or "").strip().upper().replace(":", "-")
     if not MAC_RE.match(mac):
-        raise ValueError(f"invalid MAC address {value!r}")
+        raise ValueError("invalid MAC address")  # no echo: the input may be anything
     return mac
 
 
@@ -31,7 +31,7 @@ def _ipv4(where: str, value: Any) -> str:
     try:
         return str(ipaddress.IPv4Address(str(value)))
     except ValueError:
-        raise InventoryError(f"{where}: invalid IPv4 address {value!r}") from None
+        raise InventoryError(f"{where}: invalid IPv4 address") from None
 
 
 def reservations(devices: Iterable[dict[str, Any]] | None, manual: Any) -> dict[str, list[dict[str, Any]]]:
@@ -76,7 +76,8 @@ def desired_state(devices: list[dict[str, Any]] | None, manual: Any,
         if networks is not None:
             net = networks.get(net_name)
             if net is None:
-                raise InventoryError(f"network {net_name!r} not found on the controller, available: "
+                devs = ", ".join(repr(r.get("device")) for r in items)
+                raise InventoryError(f"network of device(s) {devs} not found on the controller, available: "
                                      f"{', '.join(sorted(networks))}")
             dhcp = net.get("dhcpSettings") or {}
             if dhcp.get("ipRangeStart") is None or dhcp.get("ipRangeEnd") is None:
@@ -84,7 +85,7 @@ def desired_state(devices: list[dict[str, Any]] | None, manual: Any,
         for r in items:
             name = r.get("device")
             dev = by_name.get(name)
-            where = f"DHCP reservation {name!r} in {net_name!r}"
+            where = f"DHCP reservation of device {name!r}"
             if dev is None:
                 raise InventoryError(f"{where}: unknown device")
             try:
@@ -178,11 +179,13 @@ def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
     return done
 
 
-COLLECTION = Collection(DEVICES_KEY, "infra_devices.yml", DEVICE_KEYS, unquoted=frozenset({"type"}))
+COLLECTION = Collection(DEVICES_KEY, "infra_devices.yml", DEVICE_KEYS, unquoted=frozenset({"type"}), label="device")
 
 
-class Reservations:
+class Reservations(BaseResource):
     """The dhcp resource for the engine."""
+
+    inline_deletes = True  # an IP change is delete + create; apply deletes first so IPs can swap
 
     name = RESOURCE
     reads = (DEVICES_KEY, MANUAL_KEY)
@@ -199,5 +202,5 @@ class Reservations:
         desired = desired_state(inv.get(DEVICES_KEY), inv.get(MANUAL_KEY), state["networks"])
         return diff(desired, state["live"], cleanup), []
 
-    def apply(self, client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
+    def apply(self, client: OmadaClient, changes: list[Change], ctx: ApplyContext) -> list[dict[str, Any]]:
         return apply(client, changes)

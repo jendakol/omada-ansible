@@ -69,9 +69,10 @@ def test_invalid_values_rejected(repo, field, value):
 def test_unknown_field_rejected_by_rest_and_mcp(client):
     r = client.patch("/api/v1/port-forwards/web", headers=ADMIN, json={"forwad_port": "1"})
     assert r.status_code == 422
-    for args in ({"name": "web", "forwad_port": "1"}, {"name": "web", "remove": ["forwad_port"]}):
+    for args, text in (({"name": "web", "forwad_port": "1"}, "forwad_port"),  # the SDK names the argument
+                       ({"name": "web", "remove": ["forwad_port"]}, "unknown field in remove")):
         r = mcp_call(client, "tools/call", {"name": "set_port_forward", "arguments": args}).json()
-        assert r["result"]["isError"] and "forwad_port" in json.dumps(r), r
+        assert r["result"]["isError"] and text in json.dumps(r), r
     assert client.pf.read_text() == PF_YAML
 
 

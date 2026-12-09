@@ -31,9 +31,21 @@ class Git:
     def _rel(self, path: Path) -> str:
         return os.path.relpath(str(Path(path).resolve()), str(self.root))
 
+    rel = _rel
+
     def git_path(self, name: str) -> Path:
         """A file inside the git dir (also right for submodules and worktrees)."""
         return self.root / self._run("rev-parse", "--git-path", name).strip()
+
+    def head_files(self, directory: Path) -> list[str]:
+        """Root-relative paths of the files directly in `directory` at HEAD."""
+        rel = self._rel(directory)
+        out = self._run("ls-tree", "-z", "--name-only", "HEAD", "--", rel + "/")
+        return sorted(p for p in out.split("\0") if p)
+
+    def head_text(self, rel: str) -> str:
+        """Content of a root-relative file at HEAD (the working copy is not touched)."""
+        return self._run("show", f"HEAD:{rel}")
 
     def dirty(self, paths: list[Path]) -> list[Path]:
         if not paths:
@@ -53,7 +65,9 @@ class Git:
             return ""
         rel = [self._rel(p) for p in paths]
         tracked = self._run("ls-files", "--", *rel).split()
-        out = self._run("diff", "HEAD", "--", *tracked) if tracked else ""
+        # fixed format whatever the user's git config says (the diff is parsed to mask secrets)
+        out = self._run("-c", "core.quotePath=false", "diff", "--no-color", "--no-ext-diff", "--no-textconv",
+                        "--no-renames", "--src-prefix=a/", "--dst-prefix=b/", "HEAD", "--", *tracked) if tracked else ""
         for r in rel:
             if r not in tracked and (self.root / r).exists():
                 out += f"new file {r}\n"

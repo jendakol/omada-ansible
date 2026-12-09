@@ -42,6 +42,9 @@ class FakeController:
         self.reservations = [copy.deepcopy(r) for r in reservations or []]
         self.networks = copy.deepcopy(networks)
         self.fail = set()  # (method, MAC) of DHCP writes that fail
+        self.fail_rules = {}  # (method, rule name) -> successful writes allowed before it fails
+        self.fail_after = set()  # (method, rule name): the write happens, then the call fails once (a timeout)
+        self.on_write = None  # callback(method, path) before each write
         self.calls = []
         self.logged_in = 0
         self._ids = itertools.count(1)
@@ -62,10 +65,25 @@ class FakeController:
 
     def site_request(self, method, path, json=None, params=None):
         self.calls.append((method, path, json))
+        if method != "GET" and self.on_write:
+            self.on_write(method, path)
         if path == pf.WAN_PATH:
             return copy.deepcopy(WAN_RESULT)
         if path.startswith(dhcp.PATH):
             return self._dhcp(method, path, json)
+        if method != "GET":
+            rule = json["name"] if method == "POST" else next(r["name"] for r in self.rules if r["id"] == path.rsplit("/", 1)[1])
+            if (method, rule) in self.fail_rules:
+                if self.fail_rules[method, rule] <= 0:
+                    raise OmadaError(f"{method} {pf.PATH}: boom", 200, -1)
+                self.fail_rules[method, rule] -= 1
+        result = self._rule_write(method, path, json)
+        if method != "GET" and (method, rule) in self.fail_after:
+            self.fail_after.discard((method, rule))
+            raise OmadaError(f"{method} {pf.PATH}: timeout", None, None)
+        return result
+
+    def _rule_write(self, method, path, json):
         if method == "POST":
             obj = dict(json, id=f"new-{next(self._ids)}")
             self.rules.append(obj)

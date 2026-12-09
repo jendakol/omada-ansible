@@ -85,7 +85,7 @@ def test_manual_map_replaces_generated_list_per_network():
      None, NETS, "already reserved"),
     ([], {"LAN": [{"device": "ghost", "ip": "192.0.2.1"}]}, NETS, "unknown device"),
     ([], ["not", "a", "map"], NETS, "must map network names"),
-    ([dev("a", network="Nope", ip="192.0.2.1")], None, NETS, "'Nope' not found on the controller"),
+    ([dev("a", network="Nope", ip="192.0.2.1")], None, NETS, r"network of device\(s\) 'a' not found on the controller"),
     ([dev("a", network="Guest", ip="192.0.2.1")], None, NETS, "no DHCP range"),
 ])
 def test_invalid_inventory(devices, manual, nets, error):
@@ -183,7 +183,7 @@ def test_failed_create_after_delete_is_reported(repo_dev):
 
 def test_device_used_by_port_forward_cannot_be_deleted(repo_dev):
     e = engine(repo_dev, FakeController(PF, IN_SYNC))
-    with pytest.raises(InventoryError, match="device 'server' not found"):
+    with pytest.raises(InventoryError, match="device 'server' is still referenced by port forward 'web'"):
         e.delete("devices", "server")
 
 

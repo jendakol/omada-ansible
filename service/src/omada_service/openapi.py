@@ -14,8 +14,9 @@ from .config import Config
 TOP = ("openapi", "info", "servers", "paths", "components")
 
 
-def schema() -> dict:
-    app = create_app(Config(inventory_dir=".", tokens=[], git_enabled=False), engine=object())  # type: ignore[arg-type]
+def schema(singletons: list | None = None) -> dict:
+    app = create_app(Config(inventory_dir=".", tokens=[], git_enabled=False), engine=object(),  # type: ignore[arg-type]
+                     singletons=singletons)
     return app.app.openapi()
 
 

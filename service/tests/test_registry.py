@@ -9,7 +9,7 @@ from omada_core.client import OmadaError
 from omada_core.engine import NotFoundError
 from omada_core.resource import Collection
 
-DEVICES = Collection("devices", "infra_devices.yml", ("name", "mac", "ip"))
+DEVICES = Collection("devices", "infra_devices.yml", ("name", "mac", "ip"), label="device")
 
 
 class Second:
@@ -28,7 +28,7 @@ class Second:
     def plan(self, client, inv, guards, cleanup):
         return [Change("create", self.name, d["name"]) for d in inv["devices"] if d["name"] == "nas"], []
 
-    def apply(self, client, changes):
+    def apply(self, client, changes, ctx):
         if self.fail:
             raise ApplyError(OmadaError("boom", 500), [], changes[0].to_dict())
         self.applied += changes
@@ -52,7 +52,7 @@ def test_unknown_collection(repo):
 def test_deleting_a_referenced_device_is_refused(repo, registry):
     registry()
     e = engine(repo, in_sync())
-    with pytest.raises(InventoryError, match="device 'server' not found"):
+    with pytest.raises(InventoryError, match="device 'server' is still referenced by port forward 'web'"):
         e.delete("devices", "server")
     assert git(repo["root"], "status", "--porcelain", "net").strip() == ""
     e.delete("devices", "nas")  # not referenced

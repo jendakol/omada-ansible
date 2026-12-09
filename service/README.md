@@ -28,16 +28,61 @@ set/delete (edit YAML) ─► pending (git diff) ─► plan (live diff, plan_id
 - `apply` refuses with **409** when the inventory files or the controller changed since the plan (hash of the
   inventory files + a fresh diff must match), so you always apply exactly what you reviewed.
   Plans expire after 15 minutes.
-- Resources are applied in the order of `site.yml` (DHCP, then port forwarding). Port forwards: create/update
-  first, then deletes. DHCP: deletes first (they free IPs), then updates, then creates. The YAML is committed **only after a successful apply**, with
+- Resources are applied in dependency order (see Apply order below); within a resource port forwards do
+  create/update first, then deletes, and DHCP deletes first (they free IPs), then updates, then creates.
+  The YAML is committed **only after a successful apply**, with
   `git commit --only -- <files>`, so other staged or dirty files in the repo are left alone. It never pushes.
 - Only files edited through the service are committed (and reverted by `discard`). The list survives restarts in
   `omada-api-state.json` inside the git dir. `discard` also removes a file the service created.
   A failed commit is reported in the apply result and retried by the next apply. If the plan included other
   uncommitted inventory edits, the response carries a warning.
 - If a controller write fails part way, apply returns 502 with `applied` (already on the controller) and `failed`;
-  nothing is committed. Plan again to finish, or edit the inventory back and apply.
-- Edits, plan and apply are serialized by one lock (single process).
+  nothing is committed. The service then rolls the touched objects back automatically (see Rollback). Edit and apply
+  again. A plan is used once: it is gone after any apply attempt, failed or not.
+- Edits, plan, apply and rollback are serialized by one lock (single process); requests wait for each other.
+
+## Apply order
+
+A `Resource` declares `requires` (names of the resources whose objects it refers to). The engine sorts the
+registry topologically (ties keep the registration order, which is the order of the `site.yml` roles: vlans,
+dhcp_reservations, ppsk_profiles, wifi, ip_groups, firewall_policies, multicast_services, wireguard,
+port_forward; a cycle or unknown name fails at start-up) and applies in two phases:
+
+1. creates and updates in that order, so the referenced objects exist before their referrers;
+2. deletes in the reverse order, so a referrer (ACL, SSID, ...) has changed or gone before what it referred to.
+
+`inline_deletes = True` keeps a resource's deletes in phase 1, inside its own `apply` (DHCP: an IP change is delete +
+create and the delete must come first so two devices can swap IPs). A resource that another one `requires` cannot
+have it (its deletes would run before the referrers let go; refused at start-up).
+Plans keep references as names. A resource resolves the controller id at apply time with
+`ctx.id_of("<resource>", "<name>")` (`ApplyContext`): the ids come from the resource's `ids(client) -> {name: id}`
+(read again after each resource has been applied, so objects created earlier in the same apply are found) and from
+`ctx.remember(...)`. An unknown name fails that change like a failed write.
+
+## Rollback
+
+When an apply fails part way, the engine restores **the objects that apply touched** to the inventory **as
+committed at git HEAD** (read with `git show`; the working copy, the stash and the index are not touched). Touched
+are the applied changes, the failed one (it may have been written before the error) and, when a resource fails with
+an unexpected error (not a failed write), every change of that resource's phase. Only those resources are planned
+against HEAD, and only changes of those objects are applied; a delete only undoes a create of the failed apply.
+Other differences from HEAD stay as they are: hand edits applied but not committed, controller drift, objects
+`omada_auto_cleanup` would remove. If HEAD lacks an inventory key a touched resource reads (e.g. its file was
+never committed) the rollback is not attempted. The error (502) carries `rollback`: `status` (`success`: the
+touched objects match HEAD; `failed`: they may be partly changed, or the rollback was not attempted; `unavailable`:
+git is disabled), the `applied` and `failed` rollback changes and an `error`. The edits stay in the working copy, so
+fix the cause and apply again, or `discard`. A rollback that fails is reported, not retried, and a rollback plan
+applied by hand that fails is not rolled back again. The HEAD plan of the touched resources is checked against the
+guards; if HEAD violates them the rollback is not attempted (`failed`, with the reason).
+
+By hand: `POST /rollback` (MCP `rollback`, scope `read`) returns a plan of the **whole** inventory at HEAD with
+`source: "head"`; whatever the controller has different from HEAD (drift, uncommitted edits that were applied,
+cleanup per HEAD's `omada_auto_cleanup`) shows up as its changes. Review it, then `POST /apply` with its id (scope
+`apply`). The same checks apply (15 minutes, guards, 409 when the controller or the committed inventory files changed
+since the plan), nothing is committed and `source` of the result is `head`.
+
+Audit: the failed `apply` record lists applied, failed and the rollback outcome, and the automatic rollback has its
+own `auto_rollback` record; `rollback` (the plan) and the following `apply` are logged as usual.
 
 ## REST API
 
@@ -53,10 +98,11 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/devices` | read | device registry from YAML |
 | GET | `/api/v1/devices/{name}` | read | |
 | PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
-| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward uses the device |
+| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward refers to the device |
 | GET | `/api/v1/pending` | read | uncommitted inventory diff |
 | POST | `/api/v1/discard` | edit | revert files edited through the service |
 | POST | `/api/v1/plan` | read | |
+| POST | `/api/v1/rollback` | read | plan restoring the inventory at git HEAD; apply it with `/apply` |
 | POST | `/api/v1/apply` | apply | `{"plan_id": "...", "message": "optional commit message"}` |
 
 Paths in the schema are relative to its server URL `/api/v1` (`/health` is at the root).
@@ -67,8 +113,9 @@ Secrets such as passwords are write-only: request models mark them `writeOnly`, 
 After changing the API, regenerate the file: `UPDATE_OPENAPI=1 pytest tests/test_service.py` (the unit tests fail
 while it is stale).
 
-Errors: 401 no or invalid token, 403 missing scope, 404 unknown object or plan, 409 stale plan, 422 invalid input
-or guard, 502 controller error.
+Errors: 401 no or invalid token, 403 missing scope (checked before the body is validated), 404 unknown object or
+plan, 409 stale plan, 422 invalid input or guard, 502 controller error. Error texts never quote request input: a
+422 for the request body lists location and error type only, and messages name the field, not the value.
 Unknown fields are rejected. A name may contain `/`.
 
 ```bash
@@ -85,7 +132,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 ## MCP
 
 Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
-`delete_device`, `pending_changes`, `discard_changes`, `plan`, `apply`. These are the same operations, scopes and audit as REST.
+`delete_device`, `pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
 
 ```bash
 claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Authorization: Bearer $TOKEN"
@@ -114,6 +161,7 @@ role:
 - Rules are validated on edit: required fields, ports 1-65535 (ranges ascending), IPv4 address, protocol,
   known `forward_device`, exclusive keys. Plan and the Ansible role apply the same checks.
 - Devices are validated on edit: MAC format, IPv4 address, unique names; see DHCP reservations for the rest.
+- References between inventory lists are checked on edit (see Development): port forward `forward_device` -> devices.
 
 ## Audit
 
@@ -130,7 +178,14 @@ See [`examples/service/omada-api.yml.example`](../examples/service/omada-api.yml
 - Controller credentials come from the inventory (`00_controller.yml`) unless overridden in `controller:`.
   The service does not render Jinja or decrypt ansible-vault: files encrypted as a whole are skipped, and
   settings that are templates or `!vault` values must be set in `controller:`.
-- The audit log masks values of secret-named fields (password, psk, key, ...).
+- Secret-named fields are masked as `***` in list/edit responses, audit log, plans and apply results (a plan shows a
+  short salted fingerprint so a changed secret is still visible). Detection fails closed: a name containing pass,
+  psk, pwd, secret, private, token or cred, or ending in `key`, is a secret, except public keys and a short list of
+  known non-secrets (`ppsk_profile`, `versionPsk`, `pskSetting`, ... in `secrets._NOT_SECRET`).
+- `pending` masks secrets in the diff by YAML key (both sides of the diff are parsed: the value of a secret key, the
+  lines of a block scalar or nested value below it, flow mappings), then scrubs known secret values (inventory as
+  loaded and at HEAD, controller password) as a second layer. Error messages, audit records and git errors are
+  scrubbed the same way. An invalid YAML file is reported by name, line and column only.
 - Bind to `127.0.0.1` (or a private Docker network). Tokens are the only authentication.
 
 ## Development
@@ -140,13 +195,37 @@ End-to-end tests against a real controller (throwaway one in Docker): `./tests/e
 
 Adding a resource type (see `omada_core/resource.py`):
 
-- a `Resource` (check, plan, apply; `reads` lists the inventory keys it depends on) in `engine.RESOURCES`, in
-  dependency order; plan and apply cover all resources at once, and one apply failure reports what every earlier
-  resource already applied;
+- a `Resource` (check, plan, `apply(client, changes, ctx)`; `reads` lists the inventory keys it depends on;
+  `requires` and `inline_deletes` order it, see Apply order; derive from `BaseResource`) in `engine.RESOURCES`
+  in `site.yml` order; plan and apply cover all resources at once, and one apply failure reports what every earlier
+  resource already applied. Give it `ids(client)` when other resources refer to it;
 - each inventory list the service edits as a `Collection` in `engine.COLLECTIONS`; an edit re-validates every
-  resource that reads that list (deleting a device a port forward uses is refused);
+  resource that reads that list. State its references with `refs=(Ref("<field>", "<target key>"), ...)` and a
+  `label` for messages: a field holding a name or a list of names of another collection (device <-> IP group, IP
+  group <-> ACL, PPSK <-> SSID, VLAN <-> ...). The engine then refuses (422) an edit that names an unknown object, a
+  delete of an object others still refer to ("device 'x' is still referenced by port forward 'y' (forward_device)")
+  and a rename (create the new object, repoint, delete the old one); plan also fails on dangling references that
+  came in by hand;
+- an inventory key holding one mapping instead of a list (`multicast_forwarding: {...}`, `wireguard: {...,
+  peers: [...]}`) is a `Singleton` in `engine.SINGLETONS` (same options as a `Collection`). The engine reads it
+  with `get_object` (secrets masked, `{}` when unset), patches or replaces it with `set_object` (`None` removes a
+  key, nested ones too; nested values are replaced as a whole, list items matched by `name` keep their comments) and removes the
+  key with `reset_object`. Edits keep comments and quoting, re-validate the resources reading the key and are
+  tracked for pending/discard/commit like list edits. Its refs may use dotted paths into nested lists
+  (`Ref("peers.device", "devices")`): unknown devices are refused, and so is deleting a device a peer still names.
+  A singleton cannot be the target of a `Ref` (it has no names). Secrets are write-only: a value of `***` (as
+  reads return it) keeps the stored secret, and a replace keeps secrets it does not mention, also in nested
+  mappings and list items (matched by `name`, else by position); `null` removes one at any depth;
 - thin REST handlers and MCP tools in `app.py` calling `Ops`, a request model in `ops.py`, response models in
-  `schemas.py`, and an entry in `tests/e2e/resources.py`.
+  `schemas.py`, and an entry in `tests/e2e/resources.py`. A singleton needs no handlers: add a `SingletonApi`
+  (key, REST path, tool name, label, request model, response model without secret fields) to
+  `ops.SINGLETONS`; that gives `GET`/`PUT`/`PATCH`/`DELETE <path>` (operation ids `get_`/`replace_`/`set_`/
+  `reset_<tool>`) and the MCP tools `get_<tool>`, `set_<tool>` (the request model's fields as arguments, plus
+  `remove` and `replace`) and `reset_<tool>`. `tests/fake_singleton.py` is a complete example, exercised by
+  `tests/test_singleton.py` and `tests/test_guards.py`;
+- a resource calling the controller's OpenAPI (`client.openapi_request`) builds every variable path part with
+  `client.path_segment(name_or_id)` (percent-encoded); paths with dot segments, `?`, `#` or control characters are
+  refused.
 
 ```bash
 cd service

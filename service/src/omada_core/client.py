@@ -2,6 +2,7 @@
 
 import time
 from typing import Any
+from urllib.parse import quote, unquote
 
 import requests
 
@@ -11,6 +12,24 @@ class OmadaError(Exception):
         super().__init__(message)
         self.status = status
         self.error_code = error_code
+
+
+def path_segment(value: Any) -> str:
+    """One URL path segment built from a name or id: percent-encoded, `/` included. Use it for every variable
+    part of a path passed to openapi_request (e.g. f"/networks/{path_segment(net_id)}/confirm")."""
+    s = str(value)
+    if s in ("", ".", ".."):
+        raise OmadaError("invalid path segment")
+    return quote(s, safe="")
+
+
+def _check_path(path: str) -> None:
+    """Refuse a path that could leave the intended endpoint: dot segments (also encoded), query/fragment,
+    backslashes, whitespace and control characters."""
+    bad = (not path.startswith("/") or any(c in "?#\\" or ord(c) <= 0x20 or ord(c) == 0x7F for c in path)
+           or any(unquote(p) in (".", "..") for p in path.split("/")[1:]))
+    if bad:
+        raise OmadaError("invalid API path")
 
 
 class OmadaClient:
@@ -81,6 +100,18 @@ class OmadaClient:
         url = f"{self.url}/{self.cid}{path}"
         resp = self._send(method, url, json=json, params=params)
         return self._result(resp, f"{method} {path}")
+
+    def openapi_request(self, method: str, path: str, json: Any = None, params: dict[str, Any] | None = None) -> Any:
+        """Call the site-scoped OpenAPI base (`/openapi/v1/{cid}/sites/{siteId}{path}`) with the login session.
+        Variable parts of `path` must be built with path_segment(); a path with dot segments, `?`, `#` or control
+        characters is refused (query parameters go in `params`)."""
+        if self.cid is None or self.site_id is None:
+            raise OmadaError("not logged in")
+        _check_path(path)
+        full = f"/openapi/v1/{self.cid}/sites/{self.site_id}{path}"
+        resp = self._send(method, self.url + full, json=json, params=params,
+                          headers={"omada-request-source": "web-local"})
+        return self._result(resp, f"{method} {full}")
 
     def site_request(self, method: str, path: str, json: Any = None, params: dict[str, Any] | None = None) -> Any:
         return self.request(method, f"/api/v2/sites/{self.site_id}{path}", json=json, params=params)

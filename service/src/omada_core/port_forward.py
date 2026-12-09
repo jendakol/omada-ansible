@@ -8,7 +8,7 @@ from typing import Any
 
 from .changes import ApplyError, Change, InventoryError
 from .client import OmadaClient, OmadaError
-from .resource import Collection
+from .resource import ApplyContext, BaseResource, Collection, Ref
 
 RESOURCE = "port_forward"
 INVENTORY_KEY = "port_forward_rules"
@@ -38,7 +38,7 @@ def _port(rule_name: str, key: str, value: Any) -> str:
     s = str(value) if value is not None else ""
     ends = [int(p) for p in s.split("-")] if PORT_RE.match(s) else []
     if not ends or not all(1 <= p <= 65535 for p in ends) or ends != sorted(ends):
-        raise InventoryError(f"port forward {rule_name!r}: invalid {key} {value!r}")
+        raise InventoryError(f"port forward {rule_name!r}: invalid {key} (a port or range such as 8000-8010)")
     return s
 
 
@@ -48,7 +48,7 @@ def _wan_ids(rule: dict[str, Any], wan: WanInfo) -> list[str]:
     if names:
         missing = [n for n in names if n not in wan.by_name]
         if missing:
-            raise InventoryError(f"port forward {name!r}: unknown WAN interface(s) {', '.join(missing)}, "
+            raise InventoryError(f"port forward {name!r}: unknown WAN interface name, "
                                  f"available: {', '.join(sorted(wan.by_name))}")
         return [wan.by_name[n] for n in names]
     if rule.get("interface_wan_port_ids"):
@@ -68,16 +68,16 @@ def desired_payload(rule: dict[str, Any], devices: dict[str, str], wan: WanInfo)
     elif rule.get("forward_device"):
         ip = devices.get(rule["forward_device"], "")
         if not ip:
-            raise InventoryError(f"port forward {name!r}: device {rule['forward_device']!r} not found or has no ip")
+            raise InventoryError(f"port forward {name!r}: forward_device not found or has no ip")
     else:
         raise InventoryError(f"port forward {name!r}: forward_ip or forward_device is required")
     try:
         ipaddress.IPv4Address(ip)
     except ValueError:
-        raise InventoryError(f"port forward {name!r}: invalid IPv4 address {ip!r}") from None
+        raise InventoryError(f"port forward {name!r}: invalid IPv4 address") from None
     proto = str(rule.get("protocol", "tcp")).lower()
     if proto not in PROTOCOLS:
-        raise InventoryError(f"port forward {name!r}: invalid protocol {rule.get('protocol')!r}")
+        raise InventoryError(f"port forward {name!r}: invalid protocol, use {' | '.join(PROTOCOLS)}")
     return {
         "name": name,
         "status": bool(rule.get("enabled", True)),
@@ -216,14 +216,15 @@ def apply(client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
 
 
 COLLECTION = Collection(INVENTORY_KEY, "nat_port_forward.yml", RULE_KEYS, defaults={"enabled": True, "protocol": "tcp"},
-                        exclusive=EXCLUSIVE, unquoted=frozenset({"protocol"}))
+                        exclusive=EXCLUSIVE, unquoted=frozenset({"protocol"}),
+                        refs=(Ref("forward_device", "devices"),), label="port forward")
 
 
 def _allowed(guards: dict[str, Any]) -> list[Any] | None:
     return (guards.get(RESOURCE) or {}).get("allowed_external_ports")
 
 
-class PortForwards:
+class PortForwards(BaseResource):
     """The port_forward resource for the engine."""
 
     name = RESOURCE
@@ -238,5 +239,8 @@ class PortForwards:
         desired = desired_state(inv.get(INVENTORY_KEY), inv.get("devices"), state["wan"])
         return diff(desired, state["live"], cleanup), guard_violations(desired, _allowed(guards))
 
-    def apply(self, client: OmadaClient, changes: list[Change]) -> list[dict[str, Any]]:
+    def ids(self, client: OmadaClient) -> dict[str, str]:
+        return {o["name"]: o["id"] for o in client.get_paged(PATH) if o.get("name") and o.get("id")}
+
+    def apply(self, client: OmadaClient, changes: list[Change], ctx: ApplyContext) -> list[dict[str, Any]]:
         return apply(client, changes)

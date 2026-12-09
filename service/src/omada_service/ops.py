@@ -7,10 +7,12 @@ import logging
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
+from omada_core.changes import ApplyError
 from omada_core.dhcp import normalize_mac
 from omada_core.engine import Engine
 from omada_core.secrets import mask
@@ -66,7 +68,27 @@ class DeviceFields(BaseModel):
     @field_validator("ip")
     @classmethod
     def _ip(cls, v: str | None) -> str | None:
-        return None if v is None else str(ipaddress.IPv4Address(v))
+        try:
+            return None if v is None else str(ipaddress.IPv4Address(v))
+        except ValueError:
+            raise ValueError("invalid IPv4 address") from None  # ipaddress echoes the input
+
+
+@dataclass(frozen=True)
+class SingletonApi:
+    """REST + MCP of a singleton (one mapping under an inventory key): GET/PUT/PATCH/DELETE `path` and the MCP
+    tools get_<tool>, set_<tool> (replace=true for PUT), reset_<tool>. Registered in SINGLETONS."""
+
+    key: str                  # engine singleton key (engine.SINGLETONS)
+    path: str                 # REST path, e.g. "/wireguard"
+    tool: str                 # operation id / MCP tool suffix, e.g. "wireguard"
+    label: str                # in descriptions, e.g. "WireGuard VPN"
+    fields: type[BaseModel]   # request model: all fields optional, extra="forbid", secrets WRITE_ONLY
+    model: type[BaseModel]    # response model (schemas.py), without secret fields
+    description: str = ""     # added to the REST and MCP descriptions
+
+
+SINGLETONS: list[SingletonApi] = []
 
 
 class Ops:
@@ -74,28 +96,46 @@ class Ops:
         self.engine = engine
         self.audit_path = audit_path
         self._audit_lock = threading.Lock()
+        if isinstance(engine, Engine):
+            engine.audit_hook = self._engine_event
 
     def _audit(self, who: str, action: str, args: dict[str, Any], outcome: str, detail: Any = None) -> None:
         rec = {"ts": time.strftime("%Y-%m-%dT%H:%M:%S%z"), "token": who, "action": action, "args": mask(args),
                "outcome": outcome}
         if detail is not None:
-            rec["detail"] = detail
+            rec["detail"] = self.scrub_obj(mask(detail))
         line = json.dumps(rec, default=str)
         log.info(line)
         if self.audit_path:
             with self._audit_lock, open(self.audit_path, "a") as f:
                 f.write(line + "\n")
 
-    def _run(self, scope: str, action: str, args: dict[str, Any], fn: Callable[[], Any], audit: bool = True) -> Any:
+    def _engine_event(self, action: str, outcome: str, detail: Any) -> None:
+        """Audit record for something the engine did on its own (the automatic rollback)."""
+        tok = current_token.get()
+        self._audit(tok.name if tok else "-", action, {}, outcome, detail)
+
+    def scrub(self, text: str) -> str:
+        return self.engine.scrub(text) if self.engine else text
+
+    def scrub_obj(self, value: Any) -> Any:
+        return self.engine.scrub_obj(value) if self.engine else value
+
+    def require(self, scope: str, action: str, args: dict[str, Any] | None = None) -> Token:
+        """The current token if it has `scope`; else audits the denial and raises ScopeError."""
         tok = current_token.get()
         if tok is None or scope not in tok.scopes:
-            self._audit(tok.name if tok else "-", action, args, "denied")
-            raise ScopeError(f"token lacks scope {scope!r}")
+            self._audit(tok.name if tok else "-", action, args or {}, "denied")
+            raise ScopeError(f"token lacks the {scope} scope")
+        return tok
+
+    def _run(self, scope: str, action: str, args: dict[str, Any], fn: Callable[[], Any], audit: bool = True) -> Any:
+        tok = self.require(scope, action, args)
         try:
             result = fn()
         except Exception as e:
             if audit:
-                self._audit(tok.name, action, args, "error", f"{type(e).__name__}: {e}")
+                self._audit(tok.name, action, args, "error", _failure(e))
             raise
         if audit:
             self._audit(tok.name, action, args, "ok", _summary(result))
@@ -115,22 +155,50 @@ class Ops:
     def delete(self, action: str, key: str, name: str) -> dict[str, Any]:
         return self._run("edit", action, {"name": name}, lambda: self.engine.delete(key, name))
 
+    def get_object(self, action: str, key: str) -> dict[str, Any]:
+        return self._run("read", action, {}, lambda: self.engine.get_object(key), audit=False)
+
+    def set_object(self, action: str, key: str, fields: BaseModel, replace: bool = False) -> dict[str, Any]:
+        patch = fields.model_dump(exclude_unset=True)
+        return self._run("edit", action, {"fields": patch, "replace": replace},
+                         lambda: self.engine.set_object(key, patch, replace))
+
+    def reset_object(self, action: str, key: str) -> dict[str, Any]:
+        return self._run("edit", action, {}, lambda: self.engine.reset_object(key))
+
     def discard(self) -> dict[str, Any]:
         return self._run("edit", "discard", {}, self.engine.discard)
 
     def plan(self) -> dict[str, Any]:
         return self._run("read", "plan", {}, self.engine.plan)
 
+    def rollback(self) -> dict[str, Any]:
+        """Plan restoring the controller to the inventory at git HEAD (apply it with apply)."""
+        return self._run("read", "rollback", {}, self.engine.rollback_plan)
+
     def apply(self, plan_id: str, message: str | None = None) -> dict[str, Any]:
         return self._run("apply", "apply", {"plan_id": plan_id, "message": message},
                          lambda: self.engine.apply(plan_id, message))
 
 
+def _failure(e: Exception) -> Any:
+    """Audit detail of a failed operation; a failed apply also records what was applied and the rollback."""
+    text = f"{type(e).__name__}: {e}"
+    if not isinstance(e, ApplyError):
+        return text
+    names = lambda items: [(c["action"], c["name"]) for c in items or []]  # noqa: E731
+    rb = e.rollback and {"status": e.rollback["status"], "applied": names(e.rollback["applied"]),
+                         "failed": e.rollback["failed"] and e.rollback["failed"]["name"], "error": e.rollback["error"]}
+    return {"error": text, "applied": names(e.applied), "failed": e.failed["name"], "rollback": rb}
+
+
 def _summary(result: Any) -> Any:
     if isinstance(result, dict):
         if "applied" in result:
-            return {"applied": [(c["action"], c["name"]) for c in result["applied"]], "git": result.get("git")}
+            return {"applied": [(c["action"], c["name"]) for c in result["applied"]], "git": result.get("git"),
+                    "source": result.get("source")}
         if "changes" in result:
-            return {"plan_id": result["id"], "changes": [(c["action"], c["name"]) for c in result["changes"]]}
+            return {"plan_id": result["id"], "source": result.get("source"),
+                    "changes": [(c["action"], c["name"]) for c in result["changes"]]}
         return {k: v for k, v in result.items() if k in ("action", "file", "name", "restored")}
     return None

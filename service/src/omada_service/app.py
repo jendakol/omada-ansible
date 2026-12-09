@@ -1,17 +1,19 @@
 """omada-api: REST (/api/v1) + MCP (/mcp) over the YAML inventory."""
 
 import contextlib
+import inspect
 import json
 import logging
-from typing import Any
+from typing import Annotated, Any
 
 import anyio
-from fastapi import APIRouter, FastAPI, HTTPException, Request
+from fastapi import APIRouter, Depends, FastAPI, HTTPException, Request
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 from mcp.server.mcpserver.utilities.func_metadata import ArgModelBase
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, ValidationError
 
 from omada_core.client import OmadaError
 from omada_core.changes import ApplyError, InventoryError
@@ -19,22 +21,28 @@ from omada_core.engine import ConflictError, Engine, GuardError, NotFoundError
 from omada_core.gitops import Git, GitError
 from omada_core.dhcp import DEVICES_KEY as DEV
 from omada_core.port_forward import INVENTORY_KEY as PF
+from omada_core.secrets import mask
 
 from . import __version__
 from . import config as cfg
 from . import schemas as sch
-from .ops import DeviceFields, Ops, PortForwardFields, ScopeError, current_token
+from .ops import SINGLETONS, DeviceFields, Ops, PortForwardFields, ScopeError, SingletonApi, current_token
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
 Workflow: change port forwards (set_port_forward / delete_port_forward) or devices and their DHCP
 reservations (set_device / delete_device); this only edits YAML,
 review with pending_changes, then plan, show the plan to the user, and apply(plan_id).
-Apply pushes to the live router and commits the edited files to git; discard_changes reverts edits."""
+Apply pushes to the live router and commits the edited files to git; discard_changes reverts edits.
+If an apply fails part way, the objects it touched are rolled back automatically to the inventory at git HEAD (see
+the `rollback` field of the error). `rollback` makes a plan restoring the whole inventory at HEAD by hand: show it,
+then apply(plan_id)."""
 
 API_PREFIX = "/api/v1"
 
 # The SDK silently drops unknown tool arguments; a typo must fail instead of "updating" nothing.
 ArgModelBase.model_config["extra"] = "forbid"
+# Its validation errors are returned to the client: never with the input (a secret may be in it).
+ArgModelBase.model_config["hide_input_in_errors"] = True
 
 ERRORS = [
     (ScopeError, 403), (NotFoundError, 404), (ConflictError, 409), (GuardError, 422),
@@ -58,9 +66,18 @@ ERROR_TEXT = {
 }
 
 
+def _scope_check(scope: str) -> Any:
+    """Route dependency: the token scope is checked before the body is validated (a read token gets 403, not a
+    validation error about its input)."""
+    async def check(request: Request) -> None:
+        request.app.state.ops.require(scope, request.scope["route"].name)
+    return Depends(check)
+
+
 def op(scope: str, text: str, *errors: int) -> dict[str, Any]:
-    """Route options: scope and error responses in the OpenAPI schema; responses keep only keys that are set."""
+    """Route options: scope check and error responses in the OpenAPI schema; responses keep only keys that are set."""
     return {
+        "dependencies": [_scope_check(scope)],
         "description": f"{text}\n\nRequired scope: `{scope}`.",
         "responses": {c: {"model": sch.Error, "description": ERROR_TEXT[c]} for c in (401, 403, *errors)},
         "openapi_extra": {"security": [{"bearer": []}], "x-required-scope": scope},
@@ -99,14 +116,18 @@ class AuthMiddleware:
             current_token.reset(reset)
 
 
-def build_mcp(ops: Ops) -> MCPServer:
-    mcp = MCPServer("omada-api", instructions=MCP_INSTRUCTIONS)
+def build_mcp(ops: Ops, singletons: list[SingletonApi] = ()) -> MCPServer:  # type: ignore[assignment]
+    text = MCP_INSTRUCTIONS
+    if singletons:
+        text += "\nSingle-object settings: " + ", ".join(
+            f"{s.label} (get_{s.tool} / set_{s.tool} / reset_{s.tool})" for s in singletons) + "."
+    mcp = MCPServer("omada-api", instructions=text)
 
     async def run(fn: Any, *args: Any) -> Any:
         try:
             return await anyio.to_thread.run_sync(fn, *args)
         except tuple(e for e, _ in ERRORS) as e:
-            raise ToolError(f"{type(e).__name__}: {str(e).strip('\'"')}") from e
+            raise ToolError(ops.scrub(f"{type(e).__name__}: {str(e).strip('\'"')}")) from e
 
     @mcp.tool()
     async def list_port_forwards() -> list[dict[str, Any]]:
@@ -177,23 +198,64 @@ def build_mcp(ops: Ops) -> MCPServer:
         return await run(ops.plan)
 
     @mcp.tool()
+    async def rollback() -> dict[str, Any]:
+        """Plan restoring the controller to the whole inventory as committed at git HEAD (e.g. after a bad apply).
+        Read-only, the working copy is untouched. Every difference the controller has from HEAD is included.
+        Show the changes to the user before calling apply with the returned plan_id."""
+        return await run(ops.rollback)
+
+    @mcp.tool()
     async def apply(plan_id: str, message: str | None = None) -> dict[str, Any]:
         """Apply a plan to the live controller, then commit the edited inventory files (no push).
         Fails with a conflict if the inventory or the controller changed since the plan."""
         return await run(ops.apply, plan_id, message)
 
+    for s in singletons:
+        _singleton_tools(mcp, ops, run, s)
     return mcp
+
+
+def _singleton_tools(mcp: MCPServer, ops: Ops, run: Any, s: SingletonApi) -> None:
+    """get_/set_/reset_<tool>; set_ takes the request model's fields as flat arguments."""
+
+    async def get() -> dict[str, Any]:
+        return await run(ops.get_object, f"get_{s.tool}", s.key)
+
+    async def set_(**kw: Any) -> dict[str, Any]:
+        remove, replace = kw.pop("remove", None), kw.pop("replace", False)
+        return await run(ops.set_object, f"set_{s.tool}", s.key, _fields(s.fields, remove, **kw), replace)
+
+    async def reset() -> dict[str, Any]:
+        return await run(ops.reset_object, f"reset_{s.tool}", s.key)
+
+    kw = inspect.Parameter.KEYWORD_ONLY
+    params = [inspect.Parameter(n, kw, default=None, annotation=Annotated[f.annotation, Field(description=f.description)])
+              for n, f in s.fields.model_fields.items()]
+    params += [inspect.Parameter("remove", kw, default=None, annotation=list[str] | None),
+               inspect.Parameter("replace", kw, default=False, annotation=bool)]
+    set_.__signature__ = inspect.Signature(params, return_annotation=dict[str, Any])  # type: ignore[attr-defined]
+    extra = f" {s.description}" if s.description else ""
+    mcp.add_tool(get, name=f"get_{s.tool}",
+                 description=f"The {s.label} as defined in the inventory (YAML); {{}} when not set.{extra}")
+    mcp.add_tool(set_, name=f"set_{s.tool}", description=(
+        f"Change the {s.label} in the inventory (YAML only, nothing is applied).{extra}\n\n"
+        "Only the given fields change; `remove` lists field names to delete. replace=true replaces the whole "
+        "object with the given fields (secrets that are not given are kept). Nested lists are replaced as a whole."))
+    mcp.add_tool(reset, name=f"reset_{s.tool}", description=(
+        f"Remove the {s.label} from the inventory (YAML only); it is then not configured."))
 
 
 def _fields(model: type[BaseModel], remove: list[str] | None, **given: Any) -> BaseModel:
     """MCP arguments -> patch model: None = unchanged, names in `remove` = delete the key."""
-    unknown = sorted(set(remove or []) - set(model.model_fields))
-    if unknown:
-        raise ToolError(f"unknown field(s) in remove: {', '.join(unknown)}")
+    if set(remove or []) - set(model.model_fields):  # not echoed: input
+        raise ToolError(f"unknown field in remove; allowed: {', '.join(model.model_fields)}")
     patch = {k: v for k, v in given.items() if v is not None}
     patch.update(dict.fromkeys(remove or []))
     try:
         return model(**patch)
+    except ValidationError as e:
+        raise ToolError("; ".join(f"{'.'.join(map(str, x['loc']))}: {x['msg']}"
+                                  for x in e.errors(include_input=False, include_url=False))) from e
     except ValueError as e:
         raise ToolError(str(e)) from e
 
@@ -211,14 +273,49 @@ def _finish_schema(schema: dict[str, Any]) -> None:
     schema["paths"] = paths
 
 
-def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> Any:
+def _singleton_routes(api: APIRouter, ops: Ops, s: SingletonApi) -> None:
+    """GET/PUT/PATCH/DELETE on the singleton's path."""
+    extra = f" {s.description}" if s.description else ""
+    edit = sch.edit_model(s.model)
+
+    def get() -> dict[str, Any]:
+        return ops.get_object(f"get_{s.tool}", s.key)
+
+    def replace(fields: s.fields) -> dict[str, Any]:  # type: ignore[name-defined]
+        return ops.set_object(f"replace_{s.tool}", s.key, fields, replace=True)
+
+    def patch(fields: s.fields) -> dict[str, Any]:  # type: ignore[name-defined]
+        return ops.set_object(f"set_{s.tool}", s.key, fields)
+
+    def reset() -> dict[str, Any]:
+        return ops.reset_object(f"reset_{s.tool}", s.key)
+
+    api.add_api_route(s.path, get, methods=["GET"], name=f"get_{s.tool}", response_model=s.model,
+                      **op("read", f"The {s.label} as defined in the inventory; `{{}}` when not set.{extra}"))
+    api.add_api_route(s.path, replace, methods=["PUT"], name=f"replace_{s.tool}", response_model=edit,
+                      **op("edit", f"Replace the {s.label} in the inventory (nothing is applied). Omitted fields are "
+                                   "removed, except secrets (write-only: they are kept; `null` removes one).", 422))
+    api.add_api_route(s.path, patch, methods=["PATCH"], name=f"set_{s.tool}", response_model=edit,
+                      **op("edit", f"Patch the {s.label} in the inventory (nothing is applied). Omitted fields stay, "
+                                   "`null` removes a field; nested lists are replaced as a whole.", 422))
+    api.add_api_route(s.path, reset, methods=["DELETE"], name=f"reset_{s.tool}", response_model=edit,
+                      **op("edit", f"Remove the {s.label} from the inventory; it is then not configured.", 404))
+
+
+def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
+               singletons: list[SingletonApi] | None = None) -> Any:
+    singletons = SINGLETONS if singletons is None else singletons
     conf = conf or cfg.load()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
     if engine is None:
         git = Git(conf.inventory_dir, conf.git_author_name, conf.git_author_email) if conf.git_enabled else None
         engine = Engine(conf.inventory_dir, conf.controller, conf.guards, git)
+    if isinstance(engine, Engine):
+        missing = [s.key for s in singletons if s.key not in engine.singletons]
+        if missing:
+            raise ValueError(f"API singletons not registered in the engine: {', '.join(missing)}")
     ops = Ops(engine, conf.audit_log)
-    mcp = build_mcp(ops)
+    mcp = build_mcp(ops, singletons)
     mcp_app = mcp.streamable_http_app(streamable_http_path="/mcp", stateless_http=True, json_response=True,
                                       host="0.0.0.0")
 
@@ -229,15 +326,28 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
 
     app = FastAPI(title="omada-api", version=__version__, description=API_DESCRIPTION, lifespan=lifespan,
                   generate_unique_id_function=lambda route: route.name)
+    app.state.ops = ops
     api = APIRouter(prefix=API_PREFIX)
     for exc, code in ERRORS:
         def handler(_: Request, e: Exception, code: int = code) -> JSONResponse:
-            return JSONResponse({"detail": str(e).strip("'\"")}, status_code=code)
+            return JSONResponse({"detail": ops.scrub(str(e).strip("'\""))}, status_code=code)
         app.add_exception_handler(exc, handler)
 
     def apply_failed(_: Request, e: ApplyError) -> JSONResponse:
-        return JSONResponse({"detail": str(e), "applied": e.applied, "failed": e.failed}, status_code=502)
+        body = {"detail": ops.scrub(str(e)), "applied": e.applied, "failed": e.failed}
+        if e.rollback is not None:
+            body["rollback"] = e.rollback
+        return JSONResponse(ops.scrub_obj(mask(body)), status_code=502)
     app.add_exception_handler(ApplyError, apply_failed)
+
+    def invalid_request(_: Request, e: RequestValidationError) -> JSONResponse:
+        """422 with location and error type only: no input, and no message that could quote it (validators' own
+        texts are replaced). Not scrubbed either: a scrubbed echo would tell which input is a stored secret."""
+        errors = [{"type": x["type"], "loc": x["loc"],
+                   "msg": "Invalid value" if x["type"] in ("value_error", "assertion_error") else x["msg"]}
+                  for x in e.errors()]
+        return JSONResponse({"detail": errors}, status_code=422)
+    app.add_exception_handler(RequestValidationError, invalid_request)
 
     @app.get("/health", response_model=sch.Health)
     def health() -> dict[str, str]:
@@ -255,7 +365,7 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
         for r in ops.list_items("get_port_forward", PF):
             if r.get("name") == name:
                 return r
-        raise HTTPException(404, f"port forward {name!r} not found")
+        raise HTTPException(404, "port forward not found")
 
     @api.patch("/port-forwards/{name:path}", response_model=sch.PortForwardEdit,
                **op("edit", "Create or patch a rule in the inventory (nothing is applied). Omitted fields stay, "
@@ -279,7 +389,7 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
         for d in ops.list_items("get_device", DEV):
             if d.get("name") == name:
                 return d
-        raise HTTPException(404, f"device {name!r} not found")
+        raise HTTPException(404, "device not found")
 
     @api.patch("/devices/{name:path}", response_model=sch.DeviceEdit,
                **op("edit", "Create or patch a device in the inventory (nothing is applied). Omitted fields stay, "
@@ -292,6 +402,9 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
                              "a port forward refers to it.", 404, 422))
     def delete_device(name: str) -> dict[str, Any]:
         return ops.delete("delete_device", DEV, name)
+
+    for s in singletons:
+        _singleton_routes(api, ops, s)
 
     @api.get("/pending", response_model=sch.Pending,
              **op("read", "Uncommitted inventory edits as a git diff.", 500))
@@ -309,11 +422,21 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None) -> 
     def plan() -> dict[str, Any]:
         return ops.plan()
 
+    @api.post("/rollback", response_model=sch.Plan,
+              **op("read", "Plan restoring the controller to the whole inventory as committed at git HEAD. Read-only, "
+                           "the working copy is untouched; differences the controller has from HEAD show up as "
+                           "changes. Apply the returned plan with `POST /apply` (nothing is committed).", 422, 500, 502))
+    def rollback() -> dict[str, Any]:
+        return ops.rollback()
+
     apply_op = op("apply", "Apply a plan to the controller, then commit the edited inventory files (no push). "
-                           "Refused when the inventory or the controller changed since the plan.",
+                           "Refused when the inventory or the controller changed since the plan. If a write fails part way, "
+                           "the objects that apply touched are rolled back to the inventory at git HEAD. A plan is "
+                           "used once, also when the apply fails.",
                   404, 409, 422, 502)
     apply_op["responses"][502] = {"model": sch.ApplyFailure, "description": "Controller error; if a write failed "
-                                  "part way, `applied` lists what was changed and nothing is committed"}
+                                  "part way, `applied` lists what was changed, `rollback` the automatic rollback to git HEAD, and "
+                                  "nothing is committed"}
 
     @api.post("/apply", response_model=sch.ApplyResult, **apply_op)
     def apply(req: ApplyRequest) -> dict[str, Any]:

@@ -77,3 +77,17 @@ def test_field_changed_behind_the_service_is_restored(api, ctl, res):
     api.apply(("update", res.name))
     assert fields(res.live(ctl)[res.name], res.created) == res.created
     assert api.plan()["changes"] == []
+
+
+def test_rollback_restores_the_committed_state(api, ctl, res):
+    create(api, res)  # committed
+    commits, head = api.commits(), api.git("rev-parse", "HEAD")
+    res.direct_update(ctl, res.name, res.drift)  # the controller drifts
+    api.ok("PATCH", f"{res.path}/{res.name}", res.update)  # uncommitted edit: not part of the rollback
+    plan = api.ok("POST", "/rollback")
+    assert plan["source"] == "head" and api.changes(plan) == [("update", res.name)]
+    api.ok("POST", "/apply", {"plan_id": plan["id"]})
+    assert fields(res.live(ctl)[res.name], res.created) == res.created
+    assert api.commits() == commits and api.git("rev-parse", "HEAD") == head
+    assert api.git("status", "--porcelain") != "", "the edit stays in the working copy"
+    assert api.ok("POST", "/rollback")["changes"] == []

@@ -17,7 +17,7 @@ paths:
   /apply:
     post:
       description: |-
-        Apply a plan to the controller, then commit the edited inventory files (no push). Refused when the inventory or the controller changed since the plan.
+        Apply a plan to the controller, then commit the edited inventory files (no push). Refused when the inventory or the controller changed since the plan. If a write fails part way, the objects that apply touched are rolled back to the inventory at git HEAD. A plan is used once, also when the apply fails.
 
         Required scope: `apply`.
       operationId: apply
@@ -69,8 +69,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/ApplyFailure'
-          description: Controller error; if a write failed part way, `applied` lists what was changed and nothing is 
-            committed
+          description: Controller error; if a write failed part way, `applied` lists what was changed, `rollback` the 
+            automatic rollback to git HEAD, and nothing is committed
       security:
       - bearer: []
       summary: Apply
@@ -559,6 +559,54 @@ paths:
       - bearer: []
       summary: Set Port Forward
       x-required-scope: edit
+  /rollback:
+    post:
+      description: |-
+        Plan restoring the controller to the whole inventory as committed at git HEAD. Read-only, the working copy is untouched; differences the controller has from HEAD show up as changes. Apply the returned plan with `POST /apply` (nothing is committed).
+
+        Required scope: `read`.
+      operationId: rollback
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Plan'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+        '500':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Git error
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Controller error
+      security:
+      - bearer: []
+      summary: Rollback
+      x-required-scope: read
 components:
   schemas:
     ApplyFailure:
@@ -583,6 +631,11 @@ components:
           - $ref: '#/components/schemas/Change'
           - type: 'null'
           description: The change that failed
+        rollback:
+          anyOf:
+          - $ref: '#/components/schemas/Rollback'
+          - type: 'null'
+          description: Automatic rollback to git HEAD (not for applying a rollback plan)
       required:
       - detail
       title: ApplyFailure
@@ -618,8 +671,15 @@ components:
         plan_id:
           title: Plan Id
           type: string
+        source:
+          enum:
+          - working
+          - head
+          title: Source
+          type: string
       required:
       - plan_id
+      - source
       - applied
       - duration_s
       - git
@@ -659,7 +719,7 @@ components:
           description: Controller API body (create/update)
           title: Payload
         resource:
-          description: 'Resource type: dhcp | port_forward'
+          description: Resource type, e.g. dhcp | port_forward
           title: Resource
           type: string
       required:
@@ -908,16 +968,25 @@ components:
           title: Id
           type: string
         pending_files:
-          description: Uncommitted inventory files the plan includes
+          description: Uncommitted inventory files the plan includes (none for head)
           items:
             type: string
           title: Pending Files
           type: array
         resources:
+          description: Resources in apply order (dependencies first)
           items:
             type: string
           title: Resources
           type: array
+        source:
+          description: 'working: the inventory files as they are; head: the inventory as committed at git HEAD (from POST
+            /rollback)'
+          enum:
+          - working
+          - head
+          title: Source
+          type: string
         violations:
           description: Guard violations; a plan with any cannot be applied
           items:
@@ -926,6 +995,7 @@ components:
           type: array
       required:
       - id
+      - source
       - created
       - digest
       - resources
@@ -1105,6 +1175,40 @@ components:
           description: WAN port names; omitted = all active WANs
           title: Wan Interfaces
       title: PortForwardFields
+      type: object
+    Rollback:
+      description: 'Outcome of the automatic rollback after a failed apply: the objects it touched are restored to git HEAD.'
+      properties:
+        applied:
+          description: Changes the rollback made
+          items:
+            $ref: '#/components/schemas/Change'
+          title: Applied
+          type: array
+        error:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Why the rollback failed or was not attempted
+          title: Error
+        failed:
+          anyOf:
+          - $ref: '#/components/schemas/Change'
+          - type: 'null'
+          description: The rollback change that failed
+        status:
+          description: 'success: the touched objects match HEAD; failed: they may be partly changed, or the rollback was not
+            attempted (see error); unavailable: no git, nothing to roll back to'
+          enum:
+          - success
+          - failed
+          - unavailable
+          title: Status
+          type: string
+      required:
+      - status
+      - applied
+      title: Rollback
       type: object
     ValidationError:
       properties:
