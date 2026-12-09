@@ -18,8 +18,8 @@ When enabled, the playbook will automatically delete:
 
 ✅ **WiFi SSIDs** - Any SSID not listed in your `wifi:` configuration
 ✅ **VLANs/Networks** - Any VLAN not listed in your `vlans:` configuration
-✅ **IP Groups** - Any IP group not listed in your `ip_groups:` configuration
-✅ **Firewall ACL Rules** - Any ACL rule not listed in your `firewall_acl_rules:` configuration
+✅ **IP Groups** - Any IP group / IP-Port group not listed in your `ip_groups:` / `ip_port_groups:` configuration (matched by type and name; the built-in `IPGroup_Any` and IPv6 groups are kept)
+✅ **Firewall ACL Rules** - Any ACL rule not listed in your `firewall_acl_rules:` configuration (matched by ACL type and name)
 ✅ **WireGuard VPN Servers** - Any WireGuard server not listed in your `wireguard_servers:` configuration
 ✅ **WireGuard VPN Peers** - Any peer not listed under its server's `peers:` configuration
 ❌ **Other resources** - Not implemented yet (MAC groups, service groups, port forwarding, mDNS, etc.)
@@ -203,7 +203,8 @@ omada_auto_cleanup: false  # Only create/update, never delete
 ### IP Groups
 
 1. **Fetch** all existing IP groups from Omada
-2. **Compare** with IP groups defined in playbook (`ip_groups:` section) by name
+2. **Compare** with groups defined in playbook (`ip_groups:` and `ip_port_groups:`) by (type, name); IPv6 groups and the built-in `IPGroup_Any` are never deleted.
+   If neither `ip_groups` nor `ip_port_groups` is defined, nothing is deleted
 3. **Identify** IP groups that exist in Omada but NOT in playbook
 4. **Warn** you about what will be deleted (with group names)
 5. **Delete** each unmanaged IP group
@@ -212,7 +213,8 @@ omada_auto_cleanup: false  # Only create/update, never delete
 ### Firewall ACL Rules
 
 1. **Fetch** all existing ACL rules from Omada
-2. **Compare** with ACL rules defined in playbook (`firewall_acl_rules:` section) by name
+2. **Compare** with ACL rules defined in playbook (`firewall_acl_rules:` section) by (acl_type, name).
+   If `firewall_acl_rules` is not defined at all, nothing is deleted; an empty list deletes every rule
 3. **Identify** rules that exist in Omada but NOT in playbook
 4. **Warn** you about what will be deleted (with rule names)
 5. **Delete** each unmanaged ACL rule

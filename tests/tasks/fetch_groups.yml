@@ -1,0 +1,17 @@
+---
+# Reads all IP (0), IP-Port (1) and IPv6 (3) groups into `t_groups`. Included by the ip_groups/firewall tests.
+
+- name: Fetch groups of types 0, 1, 3
+  uri:
+    url: "{{ omada_api_base }}/setting/profiles/groups/{{ item }}?currentPage=1&currentPageSize=1000"
+    method: GET
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  loop: [0, 1, 3]
+  register: _t_groups_resp
+
+- name: Collect groups
+  set_fact:
+    t_groups: "{{ _t_groups_resp.results | map(attribute='json.result.data') | map('default', []) | flatten }}"

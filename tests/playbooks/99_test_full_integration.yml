@@ -22,6 +22,26 @@
     - role: port_forward
 
   tasks:
+    - name: "Idempotence: ip_groups and firewall_policies write nothing on a second run"
+      block:
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Re-run ip_groups role
+          include_role:
+            name: ip_groups
+
+        - name: Re-run firewall_policies role
+          include_role:
+            name: firewall_policies
+
+        - name: Assert no writes
+          assert:
+            that: omada_writes == []
+            fail_msg: "Second run wrote: {{ omada_writes }}"
+            success_msg: "✓ ip_groups and firewall_policies: no writes on re-run"
+
     - name: Verify all components
       debug:
         msg: "Full integration test - all roles executed successfully"

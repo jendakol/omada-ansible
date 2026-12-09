@@ -1,0 +1,29 @@
+---
+# Changes one ACL rule directly on the controller with a full-body PUT (as the web UI does).
+# Input: drift {type, name, set: {fields to overwrite}, drop: [fields to omit]}; needs `t_acls`.
+
+- name: Build drifted body for {{ drift.type }}:{{ drift.name }}
+  set_fact:
+    _drift_rule: "{{ _rule }}"
+    _drift_body: >-
+      {{ _rule | dict2items
+         | rejectattr('key', 'in', _server_fields + (drift.drop | default([])))
+         | items2dict
+         | combine({'biDirectional': false, 'ipSec': 0, 'customAclOsws': [], 'customAclStacks': []})
+         | combine(drift.set | default({})) }}
+  vars:
+    _rule: "{{ t_acls | selectattr('type', 'equalto', drift.type) | selectattr('name', 'equalto', drift.name) | first }}"
+    _server_fields: "{{ ['id', 'index', 'entryId', 'siteId', 'resource', 'existSyslog', 'customAclDevices'] + ([] if drift.type == 1 else ['customAclPorts']) }}"
+
+- name: PUT drifted rule {{ drift.type }}:{{ drift.name }}
+  uri:
+    url: "{{ omada_api_base }}/setting/firewall/acls/{{ _drift_rule.id }}"
+    method: PUT
+    headers: "{{ omada_headers }}"
+    body_format: json
+    body: "{{ _drift_body }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  register: _drift_put
+  failed_when: (_drift_put.json.errorCode | default(-1)) != 0

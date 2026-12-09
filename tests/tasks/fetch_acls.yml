@@ -1,0 +1,17 @@
+---
+# Reads all ACL rules (gateway 0, switch 1, EAP 2) into `t_acls`. Included by the firewall tests.
+
+- name: Fetch ACL rules of types 0, 1, 2
+  uri:
+    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=1000&type={{ item }}"
+    method: GET
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  loop: [0, 1, 2]
+  register: _t_acls_resp
+
+- name: Collect ACL rules
+  set_fact:
+    t_acls: "{{ _t_acls_resp.results | map(attribute='json.result.data') | map('default', []) | flatten }}"

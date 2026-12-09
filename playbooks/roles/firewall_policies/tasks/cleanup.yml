@@ -1,30 +1,22 @@
 ---
-# Auto-cleanup for firewall_policies: deletes objects missing from the config.
+# Auto-cleanup for firewall_policies: deletes ACL rules missing from the config, matched by (type, name).
 # Runs at the end of main.yml, or (omada_cleanup_deferred) after all roles in reverse dependency order.
 # Relies on facts set by main.yml in the same play.
 
-# ==========================================
-# CLEANUP PHASE - Run LAST after all rules are in place (secure)
-# ==========================================
-
 - name: Find ACL rules to clean up (not in playbook config)
   set_fact:
-    _acls_to_delete: >-
-      {{
-        omada_acls_existing | default([])
-        | rejectattr('name', 'in', firewall_acl_rules | map(attribute='name') | list)
-        | list
-      }}
-  when: omada_auto_cleanup | default(false)
+    _acls_to_delete: "{{ omada_acls_existing | default([]) | omada_unmanaged(_acl_desired_keys | default([])) }}"
+  # undefined firewall_acl_rules = not managed here (nothing deleted); an empty list deletes all rules
+  when: omada_auto_cleanup | default(false) and _acl_desired_keys is defined and firewall_acl_rules is defined
   tags: [firewall, cleanup]
 
 - name: Warning about ACL rules to be deleted
   debug:
     msg:
       - "WARNING: Auto-cleanup is enabled!"
-      - "The following ACL rules will be DELETED because they are not in the playbook:"
-      - "{{ _acls_to_delete | map(attribute='name') | list | join(', ') }}"
-  when: omada_auto_cleanup | default(false) and (_acls_to_delete | default([]) | length > 0)
+      - "The following ACL rules (type:name) will be DELETED because they are not in the playbook:"
+      - "{{ _acls_to_delete | map(attribute='type') | map('string') | zip(_acls_to_delete | map(attribute='name')) | map('join', ':') | join(', ') }}"
+  when: omada_auto_cleanup | default(false) and firewall_acl_rules is defined and (_acls_to_delete | default([]) | length > 0)
   tags: [firewall, cleanup]
 
 - name: Delete ACL rules not defined in playbook (auto-cleanup)
@@ -35,20 +27,20 @@
     validate_certs: "{{ verify_ssl | default(true) }}"
     status_code: [200, 204]
     return_content: true
-  loop: "{{ _acls_to_delete | default([]) }}"
+  loop: "{{ _acls_to_delete | default([]) if firewall_acl_rules is defined else [] }}"
   loop_control:
-    label: "{{ item.name }}"
+    label: "{{ item.type }}:{{ item.name }}"
   register: _delete_acl_results
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
   until: (_delete_acl_results.status | default(-1) | int) != -1 and (_delete_acl_results.status | default(-1) | int) < 500
-  when: omada_auto_cleanup | default(false) and (_acls_to_delete | default([]) | length > 0)
+  when: omada_auto_cleanup | default(false)
   changed_when: _delete_acl_results.status in [200, 204]
   failed_when: _delete_acl_results.status not in [200, 204] or (_delete_acl_results.json is defined and (_delete_acl_results.json.errorCode | default(0)) != 0)
   tags: [firewall, cleanup]
 
-- name: Debug cleanup results
-  debug:
-    msg: "Deleted {{ _acls_to_delete | default([]) | length }} ACL rule(s)"
-  when: omada_auto_cleanup | default(false)
+- name: Record deleted ACL rules
+  set_fact:
+    omada_writes: "{{ omada_writes | default([]) + (_acls_to_delete | map(attribute='type') | map('string') | zip(_acls_to_delete | map(attribute='name')) | map('join', ':') | map('regex_replace', '^', 'firewall: delete ') | list) }}"
+  when: omada_auto_cleanup | default(false) and firewall_acl_rules is defined and (_acls_to_delete | default([]) | length > 0)
   tags: [firewall, cleanup]

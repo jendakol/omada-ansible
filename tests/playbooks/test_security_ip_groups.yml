@@ -1,6 +1,9 @@
 ---
 # Test 5: IP Groups
-# Verifies CREATE, UPDATE, and IDEMPOTENCY
+# Verifies CREATE, UPDATE, IDEMPOTENCE (no writes on a second run), DRIFT repair of every compared field,
+# (type, name) keying (same name as IP group and IP-Port group), cleanup of user groups named *Group_Any
+# (only the built-in IPGroup_Any is kept), IPv6 groups and config refusals.
+# Writes are counted with `omada_writes`, which the role appends to on every POST/PATCH/DELETE.
 
 - name: Test IP Groups
   hosts: omada-controller
@@ -23,39 +26,16 @@
           include_role:
             name: ip_groups
 
-        - name: Verify IP group was created
-          uri:
-            url: "{{ omada_api_base }}/setting/profiles/groups?type=0&currentPage=1&currentPageSize=50"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: verify_create
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
 
-        - name: Verify IP-Port group was created
-          uri:
-            url: "{{ omada_api_base }}/setting/profiles/groups?type=1&currentPage=1&currentPageSize=50"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: verify_create_ip_port
-
-        - name: Check Test-Group-1 created
+        - name: Check groups created with the right type
           assert:
             that:
-              - (verify_create.json.result.data | default(verify_create.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | list | length > 0
-            fail_msg: "Test-Group-1 not created"
-            success_msg: "✓ Test-Group-1 created successfully"
-
-        - name: Check Test-IP-Port-Group created
-          assert:
-            that:
-              - (verify_create_ip_port.json.result.data | default(verify_create_ip_port.json.data | default([]))) | selectattr('name', 'equalto', 'Test-IP-Port-Group') | list | length > 0
-            fail_msg: "Test-IP-Port-Group not created"
-            success_msg: "✓ Test-IP-Port-Group created successfully"
+              - t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'Test-Group-1') | list | length == 1
+              - t_groups | selectattr('type', 'equalto', 1) | selectattr('name', 'equalto', 'Test-IP-Port-Group') | list | length == 1
+            fail_msg: "Test-Group-1 (type 0) or Test-IP-Port-Group (type 1) not created: {{ t_groups | map(attribute='name') | list }}"
+            success_msg: "✓ Test-Group-1 and Test-IP-Port-Group created"
 
     # ==========================================
     # PHASE 2: UPDATE - Add IP addresses
@@ -102,84 +82,334 @@
           include_role:
             name: ip_groups
 
-        - name: Verify IP group was updated
-          uri:
-            url: "{{ omada_api_base }}/setting/profiles/groups?type=0&currentPage=1&currentPageSize=50"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: verify_update
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
 
-        - name: Verify IP-Port group was updated
-          uri:
-            url: "{{ omada_api_base }}/setting/profiles/groups?type=1&currentPage=1&currentPageSize=50"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: verify_update_ip_port
-
-        - name: Check Test-Group-1 has more IPs
+        - name: Check groups were updated
           assert:
             that:
-              - (verify_update.json.result.data | default(verify_update.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | list | length > 0
-              - ((verify_update.json.result.data | default(verify_update.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | first).ipList | length >= 4
-            fail_msg: "Test-Group-1 not updated with additional IPs"
-            success_msg: "✓ Test-Group-1 updated with additional IPs"
-
-        - name: Check Test-IP-Port-Group has more ports
-          assert:
-            that:
-              - (verify_update_ip_port.json.result.data | default(verify_update_ip_port.json.data | default([]))) | selectattr('name', 'equalto', 'Test-IP-Port-Group') | list | length > 0
-              - ((verify_update_ip_port.json.result.data | default(verify_update_ip_port.json.data | default([]))) | selectattr('name', 'equalto', 'Test-IP-Port-Group') | first).portList | length >= 3
-            fail_msg: "Test-IP-Port-Group not updated with additional ports"
-            success_msg: "✓ Test-IP-Port-Group updated with additional ports"
+              - (t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'Test-Group-1') | first).ipList | map(attribute='ip') | list == ['192.168.10.10', '192.168.10.20', '192.168.10.30', '192.168.10.40']
+              - (t_groups | selectattr('type', 'equalto', 1) | selectattr('name', 'equalto', 'Test-IP-Port-Group') | first).portList == ['53', '80', '443']
+            fail_msg: "Groups not updated: {{ t_groups | selectattr('type', 'in', [0, 1]) | list }}"
+            success_msg: "✓ IP list and port list updated (order kept)"
 
     # ==========================================
-    # PHASE 3: IDEMPOTENCY - No Changes
+    # PHASE 3: IDEMPOTENCE - no writes
     # ==========================================
-    - name: "PHASE 3: IDEMPOTENCY - Run again without changes"
+    - name: "PHASE 3: IDEMPOTENCE - Run again without changes"
       block:
-        - name: Get current IP groups state before idempotency check
-          uri:
-            url: "{{ omada_api_base }}/setting/profiles/groups?type=0&currentPage=1&currentPageSize=50"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: state_before_idempotency
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
 
         - name: Run ip_groups role again (no config changes)
           include_role:
             name: ip_groups
 
-        - name: Get IP groups state after idempotency check
+        - name: Verify the second run wrote nothing
+          assert:
+            that: omada_writes == []
+            fail_msg: "Second run wrote: {{ omada_writes }}"
+            success_msg: "✓ Idempotence: no writes on re-run"
+
+    # ==========================================
+    # PHASE 4: DRIFT - every compared field is restored
+    # ==========================================
+    - name: "PHASE 4: DRIFT - change one field per group on the controller, the role restores it"
+      block:
+        - name: Add groups used only for drift cases
+          set_fact:
+            ip_groups: >-
+              {{ ip_groups + [
+                   {'name': 'Test-Drift-Desc', 'description': 'drift', 'addresses': ['192.0.2.10/32', '192.0.2.11/32']},
+                   {'name': 'Test-Drift-Order', 'description': 'drift', 'addresses': ['192.0.2.20/32', '192.0.2.21/32']},
+                   {'name': 'Test-Drift-Extra', 'description': 'drift', 'addresses': ['192.0.2.30/32']}] }}
+            ip_port_groups: >-
+              {{ ip_port_groups + [
+                   {'name': 'Test-Drift-PortIp', 'description': 'drift', 'addresses': ['192.0.2.40/32'], 'ports': [22]}] }}
+
+        - name: Create the drift groups
+          include_role:
+            name: ip_groups
+
+        - name: Fetch groups before drift
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Index groups by type:name
+          set_fact:
+            t_before: "{{ dict(t_groups | map(attribute='type') | map('string') | zip(t_groups | map(attribute='name')) | map('join', ':') | zip(t_groups)) }}"
+
+        - name: Define drift cases (one field per group)
+          set_fact:
+            t_drift:
+              - key: "0:Test-Group-1"
+                set: {ipList: "{{ [t_before['0:Test-Group-1'].ipList[0] | combine({'ip': '192.0.2.99'})] + t_before['0:Test-Group-1'].ipList[1:] }}"}
+              - key: "0:Test-Group-2"
+                set: {ipList: "{{ t_before['0:Test-Group-2'].ipList[:1] + [t_before['0:Test-Group-2'].ipList[1] | combine({'mask': 24})] }}"}
+              - key: "0:Test-Drift-Desc"
+                set: {ipList: "{{ [t_before['0:Test-Drift-Desc'].ipList[0] | combine({'description': 'drifted'})] + t_before['0:Test-Drift-Desc'].ipList[1:] }}"}
+              - key: "0:Test-Drift-Order"
+                set: {ipList: "{{ t_before['0:Test-Drift-Order'].ipList | reverse | list }}"}
+              - key: "0:Test-Drift-Extra"
+                set: {ipList: "{{ t_before['0:Test-Drift-Extra'].ipList + [{'ip': '192.0.2.200', 'mask': 32, 'description': ''}] }}"}
+              - key: "1:Test-IP-Port-Group"
+                set: {portList: "{{ t_before['1:Test-IP-Port-Group'].portList | reverse | list }}"}
+              - key: "1:Test-IP-Port-Direct"
+                set: {portList: ["443"]}
+              - key: "1:Test-Drift-PortIp"
+                set: {ipList: []}
+
+        - name: Drift groups directly on the controller
           uri:
-            url: "{{ omada_api_base }}/setting/profiles/groups?type=0&currentPage=1&currentPageSize=50"
-            method: GET
+            url: "{{ omada_api_base }}/setting/profiles/groups/{{ t_before[item.key].type }}/{{ t_before[item.key].groupId }}"
+            method: PATCH
             headers: "{{ omada_headers }}"
+            body_format: json
+            body: >-
+              {{ t_before[item.key] | dict2items
+                 | selectattr('key', 'in', ['name', 'type', 'ipList', 'portList', 'portType', 'portMaskList'])
+                 | items2dict | combine(item.set) }}
             validate_certs: "{{ verify_ssl | default(true) }}"
             status_code: [200]
             return_content: true
-          register: state_after_idempotency
+          loop: "{{ t_drift }}"
+          loop_control:
+            label: "{{ item.key }}"
+          register: _t_drift_put
+          failed_when: (_t_drift_put.json.errorCode | default(-1)) != 0
 
-        - name: Verify configuration unchanged (idempotency)
+        - name: Fetch groups after drift
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Verify every drift landed
+          assert:
+            that: >-
+              (_after.ipList | default(None)) != (t_before[item.key].ipList | default(None))
+              or (_after.portList | default(None)) != (t_before[item.key].portList | default(None))
+            fail_msg: "Drift {{ item.key }} did not land on the controller"
+            quiet: true
+          vars:
+            _after: "{{ t_groups | selectattr('type', 'equalto', item.key.split(':')[0] | int) | selectattr('name', 'equalto', item.key.split(':', 1)[1]) | first }}"
+          loop: "{{ t_drift }}"
+          loop_control:
+            label: "{{ item.key }}"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Run ip_groups role to repair drift
+          include_role:
+            name: ip_groups
+
+        - name: Verify exactly the drifted groups were updated
           assert:
             that:
-              - (state_before_idempotency.json.result.data | default(state_before_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | list | length > 0
-              - (state_after_idempotency.json.result.data | default(state_after_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | list | length > 0
-              - ((state_before_idempotency.json.result.data | default(state_before_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | first).ipList | length == ((state_after_idempotency.json.result.data | default(state_after_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Group-1') | first).ipList | length
-            fail_msg: "Configuration changed when it shouldn't have (not idempotent)"
-            success_msg: "✓ Idempotency check passed - no changes made"
+              - omada_writes | length == t_drift | length
+              - "omada_writes | select('search', '^ip_groups: update ') | list | length == t_drift | length"
+              - "t_drift | map(attribute='key') | map('regex_replace', '^', 'ip_groups: update ') | reject('in', omada_writes | map('regex_replace', ' [(].*$', '') | list) | list == []"
+            fail_msg: "Drift repair wrote {{ omada_writes }}, expected updates of {{ t_drift | map(attribute='key') | list }}"
+            success_msg: "✓ All {{ t_drift | length }} drifted groups updated"
+
+        - name: Fetch groups after repair
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Verify drifted groups are restored
+          assert:
+            that:
+              - (_after.ipList | default(None)) == (t_before[item.key].ipList | default(None))
+              - (_after.portList | default(None)) == (t_before[item.key].portList | default(None))
+            fail_msg: "{{ item.key }} not restored: {{ _after }} vs {{ t_before[item.key] }}"
+            quiet: true
+          vars:
+            _after: "{{ t_groups | selectattr('type', 'equalto', item.key.split(':')[0] | int) | selectattr('name', 'equalto', item.key.split(':', 1)[1]) | first }}"
+          loop: "{{ t_drift }}"
+          loop_control:
+            label: "{{ item.key }}"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Run ip_groups role again after repair
+          include_role:
+            name: ip_groups
+
+        - name: Verify no writes after repair
+          assert:
+            that: omada_writes == []
+            fail_msg: "Run after repair wrote: {{ omada_writes }}"
+            success_msg: "✓ Drift repaired; next run wrote nothing"
+
+    # ==========================================
+    # PHASE 5: (type, name) - same name as IP group and IP-Port group
+    # ==========================================
+    - name: "PHASE 5: COLLISION - an IP-Port group with the name of an IP group"
+      block:
+        - name: Add IP-Port group Test-Group-2 (an IP group of that name exists)
+          set_fact:
+            omada_writes: []
+            ip_port_groups: "{{ ip_port_groups + [{'name': 'Test-Group-2', 'description': 'same name, type 1', 'addresses': ['192.0.2.50/32'], 'ports': [22]}] }}"
+
+        - name: Run ip_groups role
+          include_role:
+            name: ip_groups
+
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Verify both groups exist and only the IP-Port group was written
+          assert:
+            that:
+              - "omada_writes == ['ip_groups: create 1:Test-Group-2']"
+              - (t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'Test-Group-2') | first).ipList == t_before['0:Test-Group-2'].ipList
+              - (t_groups | selectattr('type', 'equalto', 1) | selectattr('name', 'equalto', 'Test-Group-2') | first).portList == ['22']
+            fail_msg: "Collision handling wrong; writes: {{ omada_writes }}"
+            success_msg: "✓ 0:Test-Group-2 and 1:Test-Group-2 coexist"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Re-run ip_groups role
+          include_role:
+            name: ip_groups
+
+        - name: Verify no writes with colliding names
+          assert:
+            that: omada_writes == []
+            fail_msg: "Re-run with colliding names wrote: {{ omada_writes }}"
+
+        - name: Remove the IP-Port group Test-Group-2 from config
+          set_fact:
+            omada_writes: []
+            ip_port_groups: "{{ ip_port_groups | rejectattr('name', 'equalto', 'Test-Group-2') | list }}"
+
+        - name: Run ip_groups role (cleanup)
+          include_role:
+            name: ip_groups
+
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Verify only the IP-Port group was deleted
+          assert:
+            that:
+              - "omada_writes == ['ip_groups: delete 1:Test-Group-2']"
+              - t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'Test-Group-2') | list | length == 1
+              - t_groups | selectattr('type', 'equalto', 1) | selectattr('name', 'equalto', 'Test-Group-2') | list | length == 0
+            fail_msg: "Cleanup by (type, name) wrong; writes: {{ omada_writes }}"
+            success_msg: "✓ Cleanup deleted 1:Test-Group-2 and kept 0:Test-Group-2"
+
+        - name: Add an IP group whose name merely ends in Group_Any
+          set_fact:
+            ip_groups: "{{ ip_groups + [{'name': 'Test-Group_Any', 'addresses': ['192.0.2.60/32']}] }}"
+
+        - name: Run ip_groups role (creates it)
+          include_role:
+            name: ip_groups
+
+        - name: Remove it from config
+          set_fact:
+            omada_writes: []
+            ip_groups: "{{ ip_groups | rejectattr('name', 'equalto', 'Test-Group_Any') | list }}"
+
+        - name: Run ip_groups role (cleanup of a *Group_Any user group)
+          include_role:
+            name: ip_groups
+
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Verify only the user group was deleted, the built-in IPGroup_Any kept
+          assert:
+            that:
+              - "omada_writes == ['ip_groups: delete 0:Test-Group_Any']"
+              - t_groups | selectattr('name', 'equalto', 'Test-Group_Any') | list | length == 0
+              - t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'IPGroup_Any') | list | length == 1
+            fail_msg: "Built-in matching wrong; writes: {{ omada_writes }}"
+            success_msg: "✓ Test-Group_Any cleaned up, IPGroup_Any kept"
+
+    # ==========================================
+    # PHASE 6: IPv6 group
+    # ==========================================
+    - name: "PHASE 6: IPv6 - create and re-run"
+      block:
+        - name: Add an IPv6 group
+          set_fact:
+            omada_writes: []
+            ip_groups: "{{ ip_groups + [{'name': 'Test-IPv6', 'description': 'v6', 'ipv6_addresses': ['2001:db8::1/128', '2001:db8:1::/64']}] }}"
+
+        - name: Run ip_groups role
+          include_role:
+            name: ip_groups
+
+        - name: Verify IPv6 group created as type 3
+          assert:
+            that: "omada_writes == ['ip_groups: create 3:Test-IPv6']"
+            fail_msg: "IPv6 create wrote: {{ omada_writes }}"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Re-run ip_groups role
+          include_role:
+            name: ip_groups
+
+        - name: Verify IPv6 group is not rewritten
+          assert:
+            that: omada_writes == []
+            fail_msg: "IPv6 re-run wrote: {{ omada_writes }}"
+            success_msg: "✓ IPv6 group created once, idempotent"
+
+    # ==========================================
+    # PHASE 7: REFUSALS - invalid config fails before any write
+    # ==========================================
+    - name: "PHASE 7: REFUSALS - mixed v4/v6, IP-Port group without ports, duplicate name"
+      block:
+        - name: Configure invalid groups
+          set_fact:
+            omada_writes: []
+            ip_groups: >-
+              {{ ip_groups + [
+                   {'name': 'Test-Mixed-V4-V6', 'description': 'x', 'addresses': ['192.0.2.1/32'], 'ipv6_addresses': ['2001:db8::2/128']},
+                   {'name': 'Test-Group-1', 'description': 'duplicate', 'addresses': ['192.0.2.2/32']}] }}
+            ip_port_groups: "{{ ip_port_groups + [{'name': 'Test-No-Ports', 'description': 'x', 'addresses': ['192.0.2.3/32']}] }}"
+
+        - name: Run ip_groups role (must fail)
+          block:
+            - name: Include ip_groups role with invalid config
+              include_role:
+                name: ip_groups
+
+            - name: Role did not fail
+              set_fact:
+                t_refused: false
+          rescue:
+            - name: Role failed as expected
+              set_fact:
+                t_refused: true
+                t_refusal_msg: "{{ ansible_failed_result.msg | string }}"
+
+        - name: Verify all refusals were reported and nothing was written
+          assert:
+            that:
+              - t_refused
+              - t_refusal_msg is search('mixes IPv4')
+              - t_refusal_msg is search('at least one port')
+              - t_refusal_msg is search('duplicate IP group [(]type:name[)] 0:Test-Group-1')
+              - omada_writes == []
+            fail_msg: "Refusal wrong: refused={{ t_refused }}, msg={{ t_refusal_msg | default('') }}, writes={{ omada_writes }}"
+            success_msg: "✓ Invalid groups refused before any write"
 
     - name: Display IP Groups test results
       debug:
         msg:
           - "SUCCESS: IP Groups and IP-Port Groups test passed"
-          - "  ✓ CREATE: IP groups and IP-Port groups created successfully"
-          - "  ✓ UPDATE: IP addresses and ports added successfully"
-          - "  ✓ IDEMPOTENCY: No changes on re-run"
+          - "  ✓ CREATE / UPDATE"
+          - "  ✓ IDEMPOTENCE: no writes on re-run"
+          - "  ✓ DRIFT: ip, mask, description, order, extra entry, ports, port order, emptied ipList restored"
+          - "  ✓ (type, name): same name as IP group and IP-Port group"
+          - "  ✓ IPv6 group"
+          - "  ✓ REFUSALS before any write"

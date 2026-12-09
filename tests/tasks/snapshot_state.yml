@@ -16,8 +16,8 @@
     - setting/service/dhcp?currentPage=1&currentPageSize=100
     - setting/profiles/ppsk?type=0
     - setting/wlans?currentPage=1&currentPageSize=50
-    - setting/profiles/groups?type=0&currentPage=1&currentPageSize=50
-    - setting/profiles/groups?type=1&currentPage=1&currentPageSize=50
+    - setting/profiles/groups/0?currentPage=1&currentPageSize=1000
+    - setting/profiles/groups/1?currentPage=1&currentPageSize=1000
     - setting/firewall/acls?currentPage=1&currentPageSize=100&type=0
     - setting/firewall/acls?currentPage=1&currentPageSize=100&type=1
     - setting/transmission/portForwardings?currentPage=1&currentPageSize=50

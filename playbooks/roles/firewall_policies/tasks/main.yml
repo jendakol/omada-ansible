@@ -1,73 +1,35 @@
 ---
 # Firewall ACL policy configuration via Omada Controller API v2
-# Manages inter-VLAN and WAN access control rules
+# Manages gateway (type 0), switch (1) and EAP (2) ACL rules, keyed by (type, name): names are unique per type only.
+# Request bodies are built by the omada_acl_build filter; a rule is written only when the controller differs.
+# Every successful write is appended to `omada_writes` (used by the tests).
 
 - name: Skip firewall configuration when not defined
   debug:
     msg: "No firewall ACL rules defined - skipping ACL configuration"
-  when: firewall_acl_rules is not defined or (firewall_acl_rules | default([]) | length == 0)
+  when: firewall_acl_rules | default([]) | length == 0
   tags: [firewall]
 
-- name: Fetch existing Gateway ACL rules (type=0)
+- name: Fetch existing ACL rules (0=gateway, 1=switch, 2=EAP)
   uri:
-    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type=0"
+    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=1000&type={{ item }}"
     method: GET
     headers: "{{ omada_headers }}"
     validate_certs: "{{ verify_ssl | default(true) }}"
     status_code: [200]
     return_content: true
-  register: omada_gateway_acls_resp
+  loop: [0, 1, 2]
+  register: omada_acls_resp
   changed_when: false
   failed_when: false
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (omada_gateway_acls_resp.status | default(-1) | int) != -1 and (omada_gateway_acls_resp.status | default(-1) | int) < 500
-  tags: [firewall]
-
-- name: Fetch existing Switch ACL rules (type=1)
-  uri:
-    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type=1"
-    method: GET
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    status_code: [200]
-    return_content: true
-  register: omada_switch_acls_resp
-  changed_when: false
-  failed_when: false
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (omada_switch_acls_resp.status | default(-1) | int) != -1 and (omada_switch_acls_resp.status | default(-1) | int) < 500
-  tags: [firewall]
-
-- name: Fetch existing EAP ACL rules (type=2)
-  uri:
-    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type=2"
-    method: GET
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    status_code: [200]
-    return_content: true
-  register: omada_eap_acls_resp
-  changed_when: false
-  failed_when: false
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (omada_eap_acls_resp.status | default(-1) | int) != -1 and (omada_eap_acls_resp.status | default(-1) | int) < 500
-  tags: [firewall]
-
-- name: Debug firewall API response
-  debug:
-    msg:
-      - "Gateway ACLs - Status: {{ omada_gateway_acls_resp.status }}, Error: {{ omada_gateway_acls_resp.json.errorCode | default('N/A') }}"
-      - "Switch ACLs - Status: {{ omada_switch_acls_resp.status }}, Error: {{ omada_switch_acls_resp.json.errorCode | default('N/A') }}"
-      - "EAP ACLs - Status: {{ omada_eap_acls_resp.status }}, Error: {{ omada_eap_acls_resp.json.errorCode | default('N/A') }}"
-  when: omada_api_debug | default(false)
+  until: (omada_acls_resp.status | default(-1) | int) != -1 and (omada_acls_resp.status | default(-1) | int) < 500
   tags: [firewall]
 
 - name: Check if firewall ACLs are supported (any type)
   set_fact:
-    _firewall_supported: "{{ (omada_gateway_acls_resp.status == 200 and (omada_gateway_acls_resp.json.errorCode | default(1)) == 0) or (omada_switch_acls_resp.status == 200 and (omada_switch_acls_resp.json.errorCode | default(1)) == 0) or (omada_eap_acls_resp.status == 200 and (omada_eap_acls_resp.json.errorCode | default(1)) == 0) }}"
+    _firewall_supported: "{{ omada_acls_resp.results | selectattr('status', 'equalto', 200) | selectattr('json.errorCode', 'equalto', 0) | list | length > 0 }}"
   tags: [firewall]
 
 - name: Warn if firewall not supported
@@ -76,14 +38,9 @@
   when: not _firewall_supported
   tags: [firewall]
 
-- name: Build map of existing ACL rules (combine all types)
+- name: Build list of existing ACL rules (all types)
   set_fact:
-    omada_acls_existing: >-
-      {{
-        (omada_gateway_acls_resp.json.result.data | default(omada_gateway_acls_resp.json.data | default([])))
-        + (omada_switch_acls_resp.json.result.data | default(omada_switch_acls_resp.json.data | default([])))
-        + (omada_eap_acls_resp.json.result.data | default(omada_eap_acls_resp.json.data | default([])))
-      }}
+    omada_acls_existing: "{{ omada_acls_resp.results | selectattr('status', 'equalto', 200) | map(attribute='json.result.data') | map('default', []) | flatten }}"
   when: _firewall_supported
   tags: [firewall]
 
@@ -93,15 +50,9 @@
   when: _firewall_supported
   tags: [firewall]
 
-- name: Debug sample of existing ACL rules (for API reverse-engineering)
-  debug:
-    var: omada_acls_existing
-  when: omada_api_debug | default(false) and _firewall_supported
-  tags: [firewall]
-
 - name: Fetch existing networks for network ID resolution
   uri:
-    url: "{{ omada_api_base }}/setting/lan/networks?currentPage=1&currentPageSize=50"
+    url: "{{ omada_api_base }}/setting/lan/networks?currentPage=1&currentPageSize=1000"
     method: GET
     headers: "{{ omada_headers }}"
     validate_certs: "{{ verify_ssl | default(true) }}"
@@ -109,274 +60,129 @@
     return_content: true
   register: omada_networks_for_acl
   changed_when: false
+  failed_when: omada_networks_for_acl.status != 200 or (omada_networks_for_acl.json.errorCode | default(0)) != 0
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
   until: (omada_networks_for_acl.status | default(-1) | int) != -1 and (omada_networks_for_acl.status | default(-1) | int) < 500
   when: _firewall_supported
   tags: [firewall]
 
-- name: Build network map (name -> id, vlan -> id)
-  set_fact:
-    _network_map: "{{ dict(omada_networks_for_acl.json.result.data | default(omada_networks_for_acl.json.data | default([])) | map(attribute='name') | zip(omada_networks_for_acl.json.result.data | default(omada_networks_for_acl.json.data | default([])) | map(attribute='id'))) }}"
-    _vlan_to_network_map: "{{ dict(omada_networks_for_acl.json.result.data | default(omada_networks_for_acl.json.data | default([])) | selectattr('vlan', 'defined') | map(attribute='vlan') | map('string') | zip(omada_networks_for_acl.json.result.data | default(omada_networks_for_acl.json.data | default([])) | selectattr('vlan', 'defined') | map(attribute='id'))) }}"
-  when: _firewall_supported
-  tags: [firewall]
-
-- name: Debug network mappings
-  debug:
-    msg:
-      - "Network name -> ID mapping: {{ _network_map }}"
-      - "VLAN ID -> Network ID mapping: {{ _vlan_to_network_map }}"
-  when: omada_api_debug | default(false) and _firewall_supported
-  tags: [firewall]
-
-- name: Fetch existing IP groups for ACL rules (type=0)
+# `?type=N` is ignored by the controller (returns every type); the path form filters.
+- name: Fetch existing IP groups (0) and IP-Port groups (1)
   uri:
-    url: "{{ omada_api_base }}/setting/profiles/groups?type=0&currentPage=1&currentPageSize=50"
+    url: "{{ omada_api_base }}/setting/profiles/groups/{{ item }}?currentPage=1&currentPageSize=1000"
     method: GET
     headers: "{{ omada_headers }}"
     validate_certs: "{{ verify_ssl | default(true) }}"
     status_code: [200]
     return_content: true
-  register: omada_acl_ip_groups_resp
+  loop: [0, 1]
+  register: omada_acl_groups_resp
   changed_when: false
-  failed_when: false
+  failed_when: omada_acl_groups_resp.status != 200 or (omada_acl_groups_resp.json.errorCode | default(0)) != 0
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (omada_acl_ip_groups_resp.status | default(-1) | int) != -1 and (omada_acl_ip_groups_resp.status | default(-1) | int) < 500
+  until: (omada_acl_groups_resp.status | default(-1) | int) != -1 and (omada_acl_groups_resp.status | default(-1) | int) < 500
   when: _firewall_supported
   tags: [firewall]
 
-- name: Fetch existing IP-Port groups for ACL rules (type=1)
-  uri:
-    url: "{{ omada_api_base }}/setting/profiles/groups?type=1&currentPage=1&currentPageSize=50"
-    method: GET
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    status_code: [200]
-    return_content: true
-  register: omada_acl_ip_port_groups_resp
-  changed_when: false
-  failed_when: false
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (omada_acl_ip_port_groups_resp.status | default(-1) | int) != -1 and (omada_acl_ip_port_groups_resp.status | default(-1) | int) < 500
+- name: Build ACL resolution context (networks, groups, IPGroup_Any)
+  set_fact:
+    _acl_ctx:
+      networks: "{{ omada_networks_for_acl.json.result.data | default([]) }}"
+      groups: "{{ _groups }}"
+      ipgroup_any_id: "{{ _groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'IPGroup_Any') | map(attribute='groupId') | first | default('') }}"
+  vars:
+    _groups: "{{ omada_acl_groups_resp.results | map(attribute='json.result.data') | map('default', []) | flatten | selectattr('type', 'in', [0, 1]) | list }}"
   when: _firewall_supported
   tags: [firewall]
 
-- name: Initialize empty IP group map if API calls failed
+- name: Build ACL rule request bodies
   set_fact:
-    _ip_group_map: {}
-  when: _firewall_supported and ((omada_acl_ip_groups_resp.status != 200 or omada_acl_ip_groups_resp is not defined) and (omada_acl_ip_port_groups_resp.status != 200 or omada_acl_ip_port_groups_resp is not defined))
+    _acl_built: "{{ firewall_acl_rules | default([]) | map('omada_acl_build', _acl_ctx) | list }}"
+  when: _firewall_supported
   tags: [firewall]
 
-- name: Build combined IP group + IP-Port group name-to-ID mapping for ACL rules
+# All rules are validated before the first write.
+- name: Validate firewall ACL rules
+  fail:
+    msg: "{{ (_acl_built | map(attribute='error') | select | list) + _dupe_msgs }}"
+  vars:
+    _dupe_msgs: "{{ _acl_built | map(attribute='key') | select | omada_dupes | map('regex_replace', '^', 'duplicate ACL rule (type:name) ') | list }}"
+  when: _firewall_supported and ((_acl_built | map(attribute='error') | select | list | length > 0) or (_dupe_msgs | length > 0))
+  tags: [firewall]
+
+- name: Remember managed ACL keys (type:name)
   set_fact:
-    _ip_group_map: >-
-      {{
-        dict(
-          (omada_acl_ip_groups_resp.json.result.data | default(omada_acl_ip_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 0) | list
-          + omada_acl_ip_port_groups_resp.json.result.data | default(omada_acl_ip_port_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 1) | list)
-          | map(attribute='name')
-          | zip(
-            (omada_acl_ip_groups_resp.json.result.data | default(omada_acl_ip_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 0) | list
-            + omada_acl_ip_port_groups_resp.json.result.data | default(omada_acl_ip_port_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 1) | list)
-            | map(attribute='groupId')
-          )
-        )
-      }}
-  when: _firewall_supported and (omada_acl_ip_groups_resp.status == 200 or omada_acl_ip_port_groups_resp.status == 200)
-  tags: [firewall]
-
-- name: Build group name-to-type mapping (0=IP group, 1=IP-Port group)
-  set_fact:
-    _ip_group_type_map: >-
-      {{
-        dict(
-          (omada_acl_ip_groups_resp.json.result.data | default(omada_acl_ip_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 0) | list
-          + omada_acl_ip_port_groups_resp.json.result.data | default(omada_acl_ip_port_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 1) | list)
-          | map(attribute='name')
-          | zip(
-            (omada_acl_ip_groups_resp.json.result.data | default(omada_acl_ip_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 0) | list
-            + omada_acl_ip_port_groups_resp.json.result.data | default(omada_acl_ip_port_groups_resp.json.data | default([])) | selectattr('type', 'equalto', 1) | list)
-            | map(attribute='type')
-          )
-        )
-      }}
-  when: _firewall_supported and (omada_acl_ip_groups_resp.status == 200 or omada_acl_ip_port_groups_resp.status == 200)
-  tags: [firewall]
-
-- name: Debug IP group and IP-Port group mapping
-  debug:
-    msg: "IP group + IP-Port group name -> ID mapping: {{ _ip_group_map }}"
-  when: omada_api_debug | default(false) and _firewall_supported and _ip_group_map is defined
-  tags: [firewall]
-
-- name: Find built-in IPGroup_Any for WAN rules (destination = "any" / "internet")
-  set_fact:
-    _ipgroup_any_id: >-
-      {{
-        (omada_acl_ip_groups_resp.json.result.data | default(omada_acl_ip_groups_resp.json.data | default([]))
-        | selectattr('name', 'defined')
-        | selectattr('name', 'equalto', 'IPGroup_Any')
-        | map(attribute='groupId')
-        | first)
-        | default('')
-      }}
-  when: _firewall_supported and omada_acl_ip_groups_resp.status == 200
-  tags: [firewall]
-
-- name: Debug IPGroup_Any ID for WAN rules
-  debug:
-    msg: "Built-in IPGroup_Any ID for WAN destination: {{ _ipgroup_any_id }}"
-  when: omada_api_debug | default(false) and _firewall_supported and _ipgroup_any_id is defined
+    _acl_desired_keys: "{{ _acl_built | map(attribute='key') | list }}"
+  when: _firewall_supported
   tags: [firewall]
 
 # ==========================================
-# CREATE/UPDATE PHASE - Run FIRST to ensure rules are in place
+# CREATE/UPDATE PHASE
 # ==========================================
 
 - name: Ensure each ACL rule
   include_tasks: ensure_acl_rule.yml
-  loop: "{{ firewall_acl_rules }}"
+  loop: "{{ _acl_built | default([]) }}"
   loop_control:
-    loop_var: acl_rule_item
-    index_var: acl_rule_index
-    label: "ACL rule: {{ acl_rule_item.name }} (index: {{ acl_rule_index + 1 }})"
+    loop_var: acl_built
+    label: "{{ acl_built.key }}"
   when: _firewall_supported
   tags: [firewall]
 
 # ==========================================
-# REORDER PHASE - Set correct rule order using modifyIndex API
+# REORDER PHASE - modifyIndex
 # ==========================================
+# New rules land at the end of their type. modifyIndex accepts only a permutation of the slots the
+# listed rules currently hold, so managed rules get their own sorted slots in config order;
+# unmanaged rules in between keep their positions.
 
-- name: Re-fetch ACL rules to get IDs after creation/update
+- name: Re-fetch ACL rules after create/update
   uri:
-    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=200&type={{ item }}"
+    url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=1000&type={{ item }}"
     method: GET
     headers: "{{ omada_headers }}"
     validate_certs: "{{ verify_ssl | default(true) }}"
     status_code: [200]
     return_content: true
   register: _acls_after_update
-  loop: [0, 1, 2]  # Gateway, Switch, EAP
+  loop: [0, 1, 2]
+  changed_when: false
+  failed_when: false  # a type the controller does not support is skipped, as in the first fetch
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
   until: (_acls_after_update.status | default(-1) | int) != -1 and (_acls_after_update.status | default(-1) | int) < 500
   when: _firewall_supported
   tags: [firewall]
 
-- name: Build map of rule name to ID and type for reordering
+- name: Reset reorder maps
   set_fact:
-    _acl_name_to_id: >-
-      {{
-        dict(
-          (_acls_after_update.results | map(attribute='json.result.data') | map('default', []) | flatten)
-          | selectattr('name', 'in', firewall_acl_rules | map(attribute='name'))
-          | map(attribute='name')
-          | zip(
-            (_acls_after_update.results | map(attribute='json.result.data') | map('default', []) | flatten)
-            | selectattr('name', 'in', firewall_acl_rules | map(attribute='name'))
-            | map(attribute='id')
-          )
-        )
-      }}
+    _acl_reorder: {}
+  tags: [firewall]
+
+- name: Compute reorder maps per ACL type
+  set_fact:
+    _acl_reorder: "{{ _acl_reorder | default({}) | combine({item.item | string: _current | omada_acl_reorder(_desired_ids)}) }}"
+  vars:
+    _current: "{{ item.json.result.data | default([]) }}"
+    _names: "{{ _acl_built | selectattr('type', 'equalto', item.item) | map(attribute='name') | list }}"
+    _desired_ids: >-
+      {{ _names | map('extract', dict(_current | map(attribute='name') | zip(_current | map(attribute='id'))))
+         | select('defined') | list }}
+  loop: "{{ _acls_after_update.results | default([]) | selectattr('status', 'equalto', 200) | selectattr('json.errorCode', 'equalto', 0) | list }}"
+  loop_control:
+    label: "type {{ item.item }}"
   when: _firewall_supported
   tags: [firewall]
 
-- name: Debug rule name to ID mapping after create/update
+- name: Debug reorder maps (ID -> index)
   debug:
-    msg:
-      - "Total rules in playbook config: {{ firewall_acl_rules | length }}"
-      - "Total rules in _acl_name_to_id mapping: {{ _acl_name_to_id | length }}"
-      - "Rules in mapping: {{ _acl_name_to_id.keys() | list }}"
-      - "Rules in playbook: {{ firewall_acl_rules | map(attribute='name') | list }}"
+    msg: "{{ _acl_reorder }}"
   when: omada_api_debug | default(false) and _firewall_supported
   tags: [firewall]
 
-- name: Build reorder dictionaries for each ACL type
-  set_fact:
-    _reorder_gateway: {}
-    _reorder_switch: {}
-    _reorder_eap: {}
-  when: _firewall_supported
-  tags: [firewall]
-
-- name: Build reorder dictionary for gateway rules
-  set_fact:
-    _reorder_gateway: "{{ _reorder_gateway | combine({_acl_name_to_id[item.name]: loop_index}) }}"
-  loop: "{{ firewall_acl_rules | selectattr('acl_type', 'undefined') + firewall_acl_rules | selectattr('acl_type', 'defined') | selectattr('acl_type', 'equalto', 'gateway') }}"
-  loop_control:
-    index_var: loop_index0
-    label: "{{ item.name }}"
-  vars:
-    loop_index: "{{ loop_index0 + 1 }}"
-  when:
-    - _firewall_supported
-    - item.name in _acl_name_to_id
-  tags: [firewall]
-
-- name: Build reorder dictionary for switch rules
-  set_fact:
-    _reorder_switch: "{{ _reorder_switch | combine({_acl_name_to_id[item.name]: loop_index}) }}"
-  loop: "{{ firewall_acl_rules | selectattr('acl_type', 'defined') | selectattr('acl_type', 'equalto', 'switch') }}"
-  loop_control:
-    index_var: loop_index0
-    label: "{{ item.name }}"
-  vars:
-    loop_index: "{{ loop_index0 + 1 }}"
-  when:
-    - _firewall_supported
-    - item.name in _acl_name_to_id
-  tags: [firewall]
-
-- name: Build reorder dictionary for EAP rules
-  set_fact:
-    _reorder_eap: "{{ _reorder_eap | combine({_acl_name_to_id[item.name]: loop_index}) }}"
-  loop: "{{ firewall_acl_rules | selectattr('acl_type', 'defined') | selectattr('acl_type', 'equalto', 'eap') }}"
-  loop_control:
-    index_var: loop_index0
-    label: "{{ item.name }}"
-  vars:
-    loop_index: "{{ loop_index0 + 1 }}"
-  when:
-    - _firewall_supported
-    - item.name in _acl_name_to_id
-  tags: [firewall]
-
-- name: Debug reorder payloads
-  debug:
-    msg:
-      - "Gateway ACL reorder (ID -> index): {{ _reorder_gateway }}"
-      - "Switch ACL reorder (ID -> index): {{ _reorder_switch }}"
-      - "EAP ACL reorder (ID -> index): {{ _reorder_eap }}"
-      - "Gateway rules in config order: {{ (firewall_acl_rules | selectattr('acl_type', 'undefined') + firewall_acl_rules | selectattr('acl_type', 'defined') | selectattr('acl_type', 'equalto', 'gateway')) | map(attribute='name') | list }}"
-      - "Switch rules in config order: {{ firewall_acl_rules | selectattr('acl_type', 'defined') | selectattr('acl_type', 'equalto', 'switch') | map(attribute='name') | list }}"
-      - "EAP rules in config order: {{ firewall_acl_rules | selectattr('acl_type', 'defined') | selectattr('acl_type', 'equalto', 'eap') | map(attribute='name') | list }}"
-  when: omada_api_debug | default(false) and _firewall_supported
-  tags: [firewall]
-
-- name: Determine which ACL types need reordering
-  set_fact:
-    _acl_index_by_id: >-
-      {{
-        dict((_acls_after_update.results | map(attribute='json.result.data') | map('default', []) | flatten)
-          | map(attribute='id')
-          | zip((_acls_after_update.results | map(attribute='json.result.data') | map('default', []) | flatten)
-            | map(attribute='index')))
-      }}
-  when: _firewall_supported
-  tags: [firewall]
-
-- name: Compare current and desired ACL order
-  set_fact:
-    _reorder_gateway_needed: "{{ (_reorder_gateway | dict2items | map(attribute='key') | map('extract', _acl_index_by_id) | map('int') | list) != (_reorder_gateway | dict2items | map(attribute='value') | map('int') | list) }}"
-    _reorder_switch_needed: "{{ (_reorder_switch | dict2items | map(attribute='key') | map('extract', _acl_index_by_id) | map('int') | list) != (_reorder_switch | dict2items | map(attribute='value') | map('int') | list) }}"
-    _reorder_eap_needed: "{{ (_reorder_eap | dict2items | map(attribute='key') | map('extract', _acl_index_by_id) | map('int') | list) != (_reorder_eap | dict2items | map(attribute='value') | map('int') | list) }}"
-  when: _firewall_supported
-  tags: [firewall]
-
-- name: Reorder Gateway ACL rules using modifyIndex API
+- name: Reorder ACL rules using modifyIndex API
   uri:
     url: "{{ omada_api_base }}/cmd/acls/modifyIndex"
     method: POST
@@ -384,56 +190,26 @@
     validate_certs: "{{ verify_ssl | default(true) }}"
     body_format: json
     body:
-      indexes: "{{ _reorder_gateway }}"
-      type: 0
+      indexes: "{{ _acl_reorder[item | string] }}"
+      type: "{{ item }}"
     status_code: [200]
     return_content: true
-  register: _reorder_gateway_result
-  when: _firewall_supported and (_reorder_gateway | length > 0) and _reorder_gateway_needed
-  changed_when: true
+  loop: [0, 1, 2]
+  register: _acl_reorder_result
+  when: _firewall_supported and (_acl_reorder[item | string] | default({}) | length > 0)
+  changed_when: (_acl_reorder_result.json.errorCode | default(-1)) == 0
+  failed_when: _acl_reorder_result.status != 200 or (_acl_reorder_result.json.errorCode | default(-1)) != 0
   retries: "{{ omada_api_retries | default(3) }}"
   delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (_reorder_gateway_result.status | default(-1) | int) != -1 and (_reorder_gateway_result.status | default(-1) | int) < 500
+  until: (_acl_reorder_result.status | default(-1) | int) != -1 and (_acl_reorder_result.status | default(-1) | int) < 500
   tags: [firewall]
 
-- name: Reorder Switch ACL rules using modifyIndex API
-  uri:
-    url: "{{ omada_api_base }}/cmd/acls/modifyIndex"
-    method: POST
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    body_format: json
-    body:
-      indexes: "{{ _reorder_switch }}"
-      type: 1
-    status_code: [200]
-    return_content: true
-  register: _reorder_switch_result
-  when: _firewall_supported and (_reorder_switch | length > 0) and _reorder_switch_needed
-  changed_when: true
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (_reorder_switch_result.status | default(-1) | int) != -1 and (_reorder_switch_result.status | default(-1) | int) < 500
-  tags: [firewall]
-
-- name: Reorder EAP ACL rules using modifyIndex API
-  uri:
-    url: "{{ omada_api_base }}/cmd/acls/modifyIndex"
-    method: POST
-    headers: "{{ omada_headers }}"
-    validate_certs: "{{ verify_ssl | default(true) }}"
-    body_format: json
-    body:
-      indexes: "{{ _reorder_eap }}"
-      type: 2
-    status_code: [200]
-    return_content: true
-  register: _reorder_eap_result
-  when: _firewall_supported and (_reorder_eap | length > 0) and _reorder_eap_needed
-  changed_when: true
-  retries: "{{ omada_api_retries | default(3) }}"
-  delay: "{{ omada_api_retry_delay | default(5) }}"
-  until: (_reorder_eap_result.status | default(-1) | int) != -1 and (_reorder_eap_result.status | default(-1) | int) < 500
+- name: Record reorders
+  set_fact:
+    omada_writes: "{{ omada_writes | default([]) + ['firewall: reorder type ' ~ item.item] }}"
+  loop: "{{ _acl_reorder_result.results | default([]) | selectattr('changed', 'defined') | selectattr('changed') | list }}"
+  loop_control:
+    label: "type {{ item.item }}"
   tags: [firewall]
 
 - name: Clean up objects not defined in config (skipped when site.yml defers cleanup)
@@ -445,7 +221,7 @@
   debug:
     msg:
       - "Firewall ACL Configuration Complete"
-      - "  Configured: {{ firewall_acl_rules | length }} rule(s)"
-      - "  Reordered: Gateway={{ _reorder_gateway | length }}, Switch={{ _reorder_switch | length }}, EAP={{ _reorder_eap | length }}"
+      - "  Configured: {{ _acl_built | length }} rule(s)"
+      - "  Reordered types: {{ _acl_reorder | dict2items | selectattr('value') | map(attribute='key') | list }}"
   when: _firewall_supported
   tags: [firewall]

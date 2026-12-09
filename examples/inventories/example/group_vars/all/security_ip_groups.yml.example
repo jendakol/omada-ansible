@@ -98,6 +98,13 @@ ip_port_groups:
 #   - Subnet: x.x.x.0/24
 #   - Example: ["192.168.10.10/32", "8.8.8.8/32"]
 #
+# ipv6_addresses: IPv6 addresses in CIDR notation; makes an IPv6 group (no IPv4 entries allowed)
+# description: sent to the controller, but the controller never returns it, so changing only
+#   the description is not detected
+#
+# Names are unique per group type: an IP group and an IP-Port group may share a name (firewall
+# rules then need source_type/destination_type ip_address_group or ip_port_group).
+#
 # NOTE: You can use both 'devices' and 'addresses' in the same IP group.
 #       They will be combined. Use 'devices' for internal hosts (preferred)
 #       and 'addresses' for external IPs or subnets.
@@ -108,8 +115,8 @@ ip_port_groups:
 # description: Human-readable description
 # devices: List of device names (from infra_devices.yml) - RECOMMENDED
 # addresses: List of IP addresses in CIDR notation - for external IPs
-# ports: List of port numbers (e.g., [53, 80, 443])
-#   - Port numbers can be integers or strings
+# ports: List of port numbers or ranges (e.g., [53, 80, 443, "8000-8080"]), at least one
+#   - Port numbers can be integers or strings; order is kept
 #   - Define the specific ports for the service
 #
 # NOTE: IP-Port groups are especially useful for:

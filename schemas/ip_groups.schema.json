@@ -1,75 +1,50 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "IP Groups Configuration",
-  "description": "Schema for IP address groups used in firewall rules",
+  "description": "IP groups and IP-Port groups used in firewall rules (security_ip_groups.yml). Groups are keyed by (type, name): an IP group and an IP-Port group may share a name.",
   "type": "object",
-  "required": ["ip_groups"],
+  "definitions": {
+    "cidr4": {
+      "type": "string",
+      "pattern": "^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])/(\\d|[12]\\d|3[012])$",
+      "description": "IPv4 address in CIDR notation (e.g., 192.0.2.10/32)"
+    },
+    "devices": {
+      "type": "array",
+      "items": {"type": "string", "minLength": 1, "description": "Device name (from infra_devices.yml)"},
+      "description": "Device names (RECOMMENDED); resolved to their IPs as /32"
+    },
+    "ip_list": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["ip", "mask"],
+        "properties": {
+          "ip": {"type": "string"},
+          "mask": {"type": "integer", "minimum": 1, "maximum": 32},
+          "description": {"type": "string"}
+        }
+      },
+      "description": "Detailed IP list with mask and description (advanced); replaces devices and addresses"
+    }
+  },
   "properties": {
     "ip_groups": {
       "type": "array",
-      "description": "List of IP address groups",
+      "description": "IP groups (controller type 0; type 3 when ipv6_addresses is used)",
       "items": {
         "type": "object",
-        "required": ["name", "description"],
+        "required": ["name"],
         "properties": {
-          "name": {
-            "type": "string",
-            "minLength": 1,
-            "description": "Group name"
-          },
-          "description": {
-            "type": "string",
-            "description": "Group description"
-          },
-          "devices": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "minLength": 1,
-              "description": "Device name (from infra_devices.yml)"
-            },
-            "description": "List of device names to include (RECOMMENDED) - IPs are auto-resolved"
-          },
-          "addresses": {
-            "type": "array",
-            "items": {
-              "type": "string",
-              "pattern": "^(([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])\\.){3}([0-9]|[1-9][0-9]|1[0-9]{2}|2[0-4][0-9]|25[0-5])/(\\d|[12]\\d|3[012])$",
-              "description": "IP address in CIDR notation (e.g., 192.168.10.10/32)"
-            },
-            "description": "List of IP addresses/ranges in CIDR notation (LEGACY or for external IPs)"
-          },
+          "name": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Group name, unique among IP groups"},
+          "description": {"type": "string", "description": "Sent to the controller but never returned by it, so a change is written only together with another change"},
+          "devices": {"$ref": "#/definitions/devices"},
+          "addresses": {"type": "array", "items": {"$ref": "#/definitions/cidr4"}, "description": "IPv4 addresses/ranges (external IPs)"},
+          "ip_list": {"$ref": "#/definitions/ip_list"},
           "ipv6_addresses": {
             "type": "array",
-            "items": {
-              "type": "string",
-              "description": "IPv6 address in CIDR notation"
-            },
-            "description": "List of IPv6 addresses/ranges (optional)"
-          },
-          "ip_list": {
-            "type": "array",
-            "items": {
-              "type": "object",
-              "required": ["ip", "mask"],
-              "properties": {
-                "ip": {
-                  "type": "string",
-                  "description": "IP address"
-                },
-                "mask": {
-                  "type": "integer",
-                  "minimum": 0,
-                  "maximum": 32,
-                  "description": "Subnet mask"
-                },
-                "description": {
-                  "type": "string",
-                  "description": "IP description"
-                }
-              }
-            },
-            "description": "Detailed IP list with mask and description (advanced)"
+            "items": {"type": "string", "description": "IPv6 address in CIDR notation (addr/prefix)"},
+            "description": "Makes this an IPv6 group (type 3); cannot be combined with IPv4 entries. IPv6 groups are not removed by auto-cleanup."
           }
         },
         "anyOf": [
@@ -78,6 +53,32 @@
           {"required": ["ipv6_addresses"]},
           {"required": ["ip_list"]}
         ]
+      }
+    },
+    "ip_port_groups": {
+      "type": "array",
+      "description": "IP-Port groups (controller type 1)",
+      "items": {
+        "type": "object",
+        "required": ["name", "ports"],
+        "properties": {
+          "name": {"type": "string", "minLength": 1, "maxLength": 64, "description": "Group name, unique among IP-Port groups"},
+          "description": {"type": "string", "description": "Write-only, see ip_groups"},
+          "devices": {"$ref": "#/definitions/devices"},
+          "addresses": {"type": "array", "items": {"$ref": "#/definitions/cidr4"}},
+          "ip_list": {"$ref": "#/definitions/ip_list"},
+          "ports": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "anyOf": [
+                {"type": "integer", "minimum": 0, "maximum": 65535},
+                {"type": "string", "pattern": "^[0-9]{1,5}(-[0-9]{1,5})?$"}
+              ]
+            },
+            "description": "Ports or ranges (\"8000-8080\"); order is kept"
+          }
+        }
       }
     }
   }

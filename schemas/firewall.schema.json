@@ -1,59 +1,100 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "title": "Firewall Configuration",
-  "description": "Schema for firewall ACL rules",
+  "description": "Firewall ACL rules (security_firewall.yml), managed by the firewall_policies role. Rules are keyed by (acl_type, name): a name is unique per ACL type only. Unknown keys are ignored by the role (the omada-api service refuses them).",
   "type": "object",
-  "required": ["firewall_policies"],
+  "required": ["firewall_acl_rules"],
   "properties": {
-    "firewall_policies": {
+    "firewall_acl_rules": {
       "type": "array",
-      "description": "List of firewall rules",
+      "description": "ACL rules; the order within each acl_type is the evaluation order on the controller",
       "items": {
         "type": "object",
-        "required": ["name", "enabled", "action", "protocol"],
+        "required": ["name"],
         "properties": {
           "name": {
             "type": "string",
             "minLength": 1,
-            "description": "Rule name"
+            "description": "Rule name, unique per acl_type"
           },
-          "enabled": {
-            "type": "boolean",
-            "description": "Enable rule"
+          "acl_type": {
+            "type": "string",
+            "enum": ["gateway", "switch", "eap"],
+            "default": "gateway",
+            "description": "Where the rule applies: gateway (type 0), switch (1) or EAP / access point (2)"
           },
           "action": {
             "type": "string",
-            "enum": ["accept", "drop", "reject"],
-            "description": "Action to take"
+            "enum": ["allow", "accept", "permit", "deny", "drop", "reject"],
+            "default": "deny",
+            "description": "allow/accept/permit = policy 1, deny/drop/reject = policy 0"
           },
-          "protocol": {
-            "type": "string",
-            "enum": ["tcp", "udp", "icmp", "all"],
-            "description": "Protocol type"
+          "enabled": {
+            "type": "boolean",
+            "default": true
           },
-          "source_network": {
-            "type": "string",
-            "description": "Source network name"
+          "protocols": {
+            "type": "array",
+            "items": {"type": ["string", "integer"]},
+            "default": ["all"],
+            "description": "Protocol names (all, tcp, udp, icmp, ...) or IP protocol numbers; order is kept"
           },
-          "dest_network": {
+          "source_type": {
             "type": "string",
-            "description": "Destination network name"
+            "enum": ["network", "ip_group", "ip-group", "ipgroup", "ip_address_group", "ip-address-group", "ip_port_group", "ip-port-group"],
+            "default": "network",
+            "description": "network = VLANs; ip_group = IP group or IP-Port group, detected by name (fails if the name exists as both); ip_address_group / ip_port_group force the group type. MAC, service and device types are not supported."
           },
-          "source_ip_group": {
+          "source_vlans": {"type": "array", "items": {"type": "integer"}, "description": "Source VLAN IDs (source_type network)"},
+          "source_networks": {"type": "array", "items": {"type": "string"}, "description": "Source network names (instead of source_vlans)"},
+          "source_ip_groups": {"type": "array", "items": {"type": "string"}, "description": "Source group names, all of one kind (IP groups or IP-Port groups)"},
+          "source_ids": {"type": "array", "items": {"type": "string"}, "description": "Raw group IDs; used only with source_type ip_address_group or ip_port_group and no source_ip_groups (the role ignores them otherwise, the omada-api service refuses them)"},
+          "destination_type": {
             "type": "string",
-            "description": "Source IP group name"
+            "enum": ["network", "ip_group", "ip-group", "ipgroup", "ip_address_group", "ip-address-group", "ip_port_group", "ip-port-group", "gateway_management", "gateway-management", "management"],
+            "description": "As source_type, plus gateway_management. When omitted: IPGroup_Any for LAN-to-WAN rules, otherwise network."
           },
-          "dest_ip_group": {
-            "type": "string",
-            "description": "Destination IP group name"
+          "destination_vlans": {"type": "array", "items": {"type": "integer"}},
+          "destination_networks": {"type": "array", "items": {"type": "string"}},
+          "destination_ip_groups": {"type": "array", "items": {"type": "string"}},
+          "destination_ids": {"type": "array", "items": {"type": "string"}, "description": "As source_ids"},
+          "direction": {
+            "type": "object",
+            "description": "Gateway traffic direction (sent for every type; switch/EAP ignore it). On a gateway rule lan_to_wan and lan_to_lan cannot both be true (the controller refuses it); a LAN-to-WAN rule needs lan_to_lan: false",
+            "properties": {
+              "lan_to_lan": {"type": "boolean", "default": true},
+              "lan_to_wan": {"type": "boolean", "default": false},
+              "wan_in_ids": {"type": "array", "items": {"type": "string"}, "description": "WAN port UUIDs (WAN-in rules)"},
+              "vpn_in_ids": {"type": "array", "items": {"type": "string"}}
+            }
           },
-          "dest_port": {
-            "type": "string",
-            "description": "Destination port or range"
+          "bidirectional": {
+            "const": false,
+            "description": "Only false is accepted. The controller's bidirectional mode creates a '<name>_reverse' copy on create only and never updates or deletes it (EAP rejects it); define an explicit reverse rule instead."
           },
-          "description": {
-            "type": "string",
-            "description": "Rule description"
+          "enable_logging": {"type": "boolean", "default": false, "description": "syslog"},
+          "binding_type": {"type": "integer", "enum": [0, 1], "default": 0, "description": "Switch only; cannot be changed after creation; 1 needs custom_acl_ports"},
+          "custom_acl_ports": {
+            "type": "array",
+            "description": "Switch only; port ids or flat mappings, passed to the controller as they are",
+            "items": {"anyOf": [{"type": ["string", "number"]}, {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean", "null"]}}]}
+          },
+          "ether_type": {
+            "type": "object",
+            "description": "Switch only, e.g. {enable: true, value: \"0800\"}",
+            "properties": {
+              "enable": {"type": "boolean"},
+              "value": {"type": "string", "pattern": "^[0-9A-Fa-f]{4}$"}
+            },
+            "required": ["enable"],
+            "additionalProperties": false,
+            "if": {"properties": {"enable": {"const": true}}},
+            "then": {"required": ["enable", "value"]}
+          },
+          "mirror": {
+            "type": "boolean",
+            "default": true,
+            "description": "Used by the omada-api service only (warning about LAN-to-LAN rules that are not mirrored between EAP and switch ACLs); ignored by the Ansible role"
           }
         }
       }

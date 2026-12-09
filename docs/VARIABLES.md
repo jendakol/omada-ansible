@@ -58,33 +58,33 @@ wifi:
   client_isolation: true
 ```
 
-#### Firewall policies and exceptions
+#### Firewall ACL rules
 ```yaml
-firewall_policies:
-  trusted:
-    allow_any: true
-  iot:
-    deny_to_lans: true
-    deny_to_wan: true
-    allow_internet_exceptions:
-      # Examples (disabled until you fill real identifiers)
-      - name: HAOS
-        selector: { mac: "AA:BB:CC:DD:EE:FF" }
-      - name: Vacuum
-        selector: { ip: "192.168.20.50" }
-      - name: TV
-        selector: { ip: "192.168.20.60" }
-    allow_to_trusted:
-      - name: haos_to_db
-        source: { ip: "192.168.20.X" }
-        dest:   { ip: "192.168.10.Y", ports: [5432] }
-        proto: tcp
-    allow_mdns_to_trusted: true
-    allow_cast_to_trusted: true
-  guests:
-    deny_to_lans: true
-    allow_to_wan: true
+firewall_acl_rules:            # order within each acl_type = evaluation order
+  - name: "Block-IoT-to-Trusted"
+    acl_type: gateway          # gateway | switch | eap; names are unique per type
+    action: deny               # allow | deny
+    enabled: true
+    protocols: [all]
+    source_type: network       # network | ip_group | ip_address_group | ip_port_group
+    source_vlans: [20]
+    destination_type: network  # ... | gateway_management
+    destination_vlans: [10]
+    direction: {lan_to_lan: true, lan_to_wan: false}
+    enable_logging: true
+    # bidirectional: only false is accepted - write the reverse rule explicitly
+    # mirror: false            # omada-api service only (EAP/switch mirroring warning); the role ignores it
+
+  - name: "Allow-Guest-to-DNS"
+    acl_type: gateway
+    action: allow
+    source_type: network
+    source_vlans: [30]
+    destination_type: ip_group               # IP group or IP-Port group, detected by name
+    destination_ip_groups: ["DNS-Service"]
+    direction: {lan_to_lan: false, lan_to_wan: true}   # both true is refused on gateway rules
 ```
+See `examples/inventories/example/group_vars/all/security_firewall.yml.example` and `schemas/firewall.schema.json`.
 
 #### WireGuard (router‑hosted)
 ```yaml

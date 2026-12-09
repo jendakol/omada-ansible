@@ -114,21 +114,32 @@ firewall_acl_rules:
 #   - [tcp, udp]: Both TCP and UDP
 #   - [icmp]: ICMP (ping)
 # source_type: Type of source
-#   - network: VLAN-based
-#   - ip_group: IP group or IP-Port group from security_ip_groups.yml
+#   - network: VLAN-based (source_vlans or source_networks)
+#   - ip_group: IP group or IP-Port group from security_ip_groups.yml, detected by name
+#   - ip_address_group / ip_port_group: force the group type (needed when an IP group and an
+#     IP-Port group share the name; ip_group then fails with an error)
+#   - MAC, service and device types are not supported (their controller values are unknown)
 # source_vlans: List of source VLAN IDs (if source_type is network)
-# source_ip_groups: List of group names - can be IP groups OR IP-Port groups
-#   - The playbook automatically detects the group type
+# source_ip_groups: List of group names, all IP groups or all IP-Port groups
 #   - IP groups (type=0): Just IP addresses
 #   - IP-Port groups (type=1): IP addresses + specific ports
-# destination_type: Type of destination (same options as source)
+# destination_type: Type of destination (same options as source, plus gateway_management)
+#   - omitted on a LAN-to-WAN rule: the built-in IPGroup_Any (any internet destination)
 # destination_vlans: List of destination VLAN IDs
 # destination_ip_groups: List of group names - can be IP groups OR IP-Port groups
 # direction: Where traffic flows (Gateway ACL only)
 #   lan_to_lan: Between VLANs
 #   lan_to_wan: To internet
-# bidirectional: Apply rule in both directions
+# bidirectional: must be false (or omitted). The controller's bidirectional mode creates a
+#   "<name>_reverse" copy only when the rule is created and never updates it; write an explicit
+#   reverse rule with source and destination swapped instead.
 # enable_logging: Log when rule matches
+# mirror: (optional, default true) read only by the omada-api service, which warns about
+#   LAN-to-LAN rules not mirrored between EAP and switch ACLs; the Ansible role ignores it
+#
+# Names are unique per acl_type only: a gateway and a switch rule may share a name.
+# A rule is written only when the controller differs from this file (fields the controller never
+# returns are not compared). Unresolved VLANs, networks or groups fail the run before any change.
 #
 # IMPORTANT: Gateway ACL Limitations
 # - Gateway ACLs support IP groups ONLY for LAN-to-WAN traffic
@@ -149,6 +160,8 @@ firewall_acl_rules:
 # - Guest → DNS Service: Allow specific service only (using IP-Port groups)
 #
 # Rule Order Matters:
+# - Within each acl_type, rules are put in the order of this file (modifyIndex). Rules on the
+#   controller that are not in this file keep their positions (unless auto-cleanup deletes them).
 # - More specific rules first
 # - Block rules before allow rules for same traffic
 # - Default policy is usually allow (check controller)

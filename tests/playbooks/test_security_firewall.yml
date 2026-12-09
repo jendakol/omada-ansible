@@ -1,6 +1,8 @@
 ---
 # Test 6: Firewall ACL Rules
-# Verifies CREATE, UPDATE, and IDEMPOTENCY
+# Verifies CREATE, UPDATE, ORDERING, IDEMPOTENCE (no writes on a second run), DRIFT repair of every compared
+# field, reordering around an unmanaged rule, (type, name) keying of rules and groups, and config refusals.
+# Writes are counted with `omada_writes`, which the role appends to on every POST/PUT/modifyIndex/DELETE.
 
 - name: Test Firewall Rules
   hosts: omada-controller
@@ -33,6 +35,22 @@
       enable_logging: false
     test_switch_rule_updated: "{{ test_switch_rule | combine({'action': 'deny', 'protocols': ['udp']}) }}"
     test_eap_rule_updated: "{{ test_eap_rule | combine({'action': 'deny', 'enabled': false}) }}"
+    # gateway LAN-to-LAN template for the drift, reorder and collision phases
+    t_gw_base:
+      acl_type: gateway
+      action: allow
+      enabled: true
+      protocols: [tcp, udp]
+      source_type: network
+      source_vlans: [10]
+      destination_type: network
+      destination_vlans: [20]
+      direction: {lan_to_lan: true, lan_to_wan: false}
+      bidirectional: false
+      enable_logging: false
+    # fields the role compares (GET returns them)
+    t_acl_cmp_keys: [name, type, status, policy, protocols, sourceType, sourceIds, destinationType, destinationIds,
+                     direction, stateMode, syslog, bindingType, etherType, customAclPorts]
 
   tasks:
     # ==========================================
@@ -253,38 +271,19 @@
     # ==========================================
     - name: "PHASE 4: IDEMPOTENCY - Run again without changes"
       block:
-        - name: Get current firewall state before idempotency check
-          uri:
-            url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type=0"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: state_before_idempotency
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
 
         - name: Run firewall_policies role again (no config changes)
           include_role:
             name: firewall_policies
 
-        - name: Get firewall state after idempotency check
-          uri:
-            url: "{{ omada_api_base }}/setting/firewall/acls?currentPage=1&currentPageSize=50&type=0"
-            method: GET
-            headers: "{{ omada_headers }}"
-            validate_certs: "{{ verify_ssl | default(true) }}"
-            status_code: [200]
-            return_content: true
-          register: state_after_idempotency
-
-        - name: Verify configuration unchanged (idempotency)
+        - name: Verify the second run wrote nothing
           assert:
-            that:
-              - (state_before_idempotency.json.result.data | default(state_before_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Allow-Rule-Updated') | list | length > 0
-              - (state_after_idempotency.json.result.data | default(state_after_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Allow-Rule-Updated') | list | length > 0
-              - ((state_before_idempotency.json.result.data | default(state_before_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Allow-Rule-Updated') | first).name == ((state_after_idempotency.json.result.data | default(state_after_idempotency.json.data | default([]))) | selectattr('name', 'equalto', 'Test-Allow-Rule-Updated') | first).name
-            fail_msg: "Configuration changed when it shouldn't have (not idempotent)"
-            success_msg: "✓ Idempotency check passed - no changes made"
+            that: omada_writes == []
+            fail_msg: "Second run wrote: {{ omada_writes }}"
+            success_msg: "✓ Idempotence: no writes on re-run"
 
     # ==========================================
     # PHASE 5: SWITCH + EAP - CREATE
@@ -389,9 +388,18 @@
             _switch_rules_before: "{{ _switch_rules }}"
             _eap_rules_before: "{{ _eap_rules }}"
 
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
         - name: Re-run firewall_policies role (no config changes)
           include_role:
             name: firewall_policies
+
+        - name: Verify the re-run wrote nothing
+          assert:
+            that: omada_writes == []
+            fail_msg: "Re-run wrote: {{ omada_writes }}"
 
         - name: Fetch switch and EAP ACL rules after re-run
           uri:
@@ -417,13 +425,440 @@
             fail_msg: "Switch or EAP rules changed on re-run (not idempotent)"
             success_msg: "✓ Switch and EAP idempotency check passed - no changes made"
 
+    # ==========================================
+    # PHASE 8: DRIFT - every compared field is restored
+    # ==========================================
+    - name: "PHASE 8: DRIFT - change one field per rule on the controller, the role restores it"
+      block:
+        - name: Fetch networks
+          uri:
+            url: "{{ omada_api_base }}/setting/lan/networks?currentPage=1&currentPageSize=1000"
+            method: GET
+            headers: "{{ omada_headers }}"
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: _t_nets
+
+        - name: Pick network ids (VLAN 10, VLAN 20, another network)
+          set_fact:
+            t_net10: "{{ (_t_nets.json.result.data | selectattr('vlan', 'defined') | selectattr('vlan', 'equalto', 10) | first).id }}"
+            t_net20: "{{ (_t_nets.json.result.data | selectattr('vlan', 'defined') | selectattr('vlan', 'equalto', 20) | first).id }}"
+
+        - name: Pick a third network (e.g. Default)
+          set_fact:
+            t_net_other: "{{ (_t_nets.json.result.data | rejectattr('id', 'in', [t_net10, t_net20]) | first).id }}"
+
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Find IPGroup_Any
+          set_fact:
+            t_any_id: "{{ (t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'IPGroup_Any') | first).groupId }}"
+
+        - name: Define drift cases (one field per rule)
+          set_fact:
+            t_drift:
+              - {type: 0, name: "Test-Drift-Status", set: {status: false}}
+              - {type: 0, name: "Test-Drift-Policy", set: {policy: 0}}
+              - {type: 0, name: "Test-Drift-Proto-Order", set: {protocols: [17, 6]}}
+              - {type: 0, name: "Test-Drift-Proto", set: {protocols: [6]}}
+              - {type: 0, name: "Test-Drift-Src", set: {sourceIds: ["{{ t_net10 }}", "{{ t_net_other }}"]}}
+              - {type: 0, name: "Test-Drift-Dst", set: {destinationIds: ["{{ t_net_other }}"]}}
+              - {type: 0, name: "Test-Drift-Syslog", set: {syslog: true}}
+              - {type: 0, name: "Test-Drift-State-Omit", drop: [stateMode]}
+              - {type: 0, name: "Test-Drift-State", set: {stateMode: 2}}
+              - {type: 0, name: "Test-Drift-Dir-Omit", set: {direction: {lanToWan: false, lanToLan: true}}}
+              - {type: 0, name: "Test-Gateway-LAN-WAN-IP-Port-Group", set: {destinationType: 1, destinationIds: ["{{ t_any_id }}"]}}
+              - {type: 0, name: "Test-L2W-Drift-SrcType", set: {sourceType: 1, sourceIds: ["{{ t_any_id }}"]}}
+              - {type: 1, name: "Test-Switch-Rule", set: {etherType: {enable: true, value: "0800"}}}
+              - {type: 2, name: "Test-EAP-Rule", set: {protocols: [6, 17]}}
+
+        - name: Add the drift rules to the config (gateway template)
+          set_fact:
+            firewall_acl_rules: "{{ firewall_acl_rules + [t_gw_base | combine({'name': item})] }}"
+          loop: "{{ t_drift | selectattr('name', 'match', 'Test-Drift-') | map(attribute='name') | list }}"
+
+        - name: Add a LAN-to-WAN drift rule (destination IPGroup_Any)
+          set_fact:
+            firewall_acl_rules: >-
+              {{ firewall_acl_rules + [{'name': 'Test-L2W-Drift-SrcType', 'acl_type': 'gateway', 'action': 'allow',
+                 'protocols': ['all'], 'source_type': 'network', 'source_vlans': [10],
+                 'direction': {'lan_to_lan': false, 'lan_to_wan': true}}] }}
+
+        - name: Create the drift rules
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch rules before drift
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Keep rules before drift
+          set_fact:
+            t_acls_before: "{{ t_acls }}"
+
+        - name: Drift rules directly on the controller
+          include_tasks: ../tasks/acl_drift.yml
+          loop: "{{ t_drift }}"
+          loop_control:
+            loop_var: drift
+            label: "{{ drift.type }}:{{ drift.name }}"
+
+        - name: Fetch rules after drift
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Verify every drift landed
+          assert:
+            that: _after | to_json != _before | to_json
+            fail_msg: "Drift {{ item.type }}:{{ item.name }} did not land: {{ _after }}"
+            quiet: true
+          vars:
+            _before: "{{ t_acls_before | selectattr('type', 'equalto', item.type) | selectattr('name', 'equalto', item.name) | first | dict2items | selectattr('key', 'in', t_acl_cmp_keys) | items2dict }}"
+            _after: "{{ t_acls | selectattr('type', 'equalto', item.type) | selectattr('name', 'equalto', item.name) | first | dict2items | selectattr('key', 'in', t_acl_cmp_keys) | items2dict }}"
+          loop: "{{ t_drift }}"
+          loop_control:
+            label: "{{ item.type }}:{{ item.name }}"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Run firewall_policies role to repair drift
+          include_role:
+            name: firewall_policies
+
+        - name: Verify exactly the drifted rules were updated
+          assert:
+            that:
+              - omada_writes | length == t_drift | length
+              - "omada_writes | select('search', '^firewall: update ') | list | length == t_drift | length"
+              - _expected | reject('in', omada_writes | map('regex_replace', ' [(].*$', '') | list) | list == []
+            fail_msg: "Drift repair wrote {{ omada_writes }}, expected {{ _expected }}"
+            success_msg: "✓ All {{ t_drift | length }} drifted rules updated"
+          vars:
+            _expected: "{{ t_drift | map(attribute='type') | map('string') | zip(t_drift | map(attribute='name')) | map('join', ':') | map('regex_replace', '^', 'firewall: update ') | list }}"
+
+        - name: Fetch rules after repair
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Verify drifted rules are restored
+          assert:
+            that: _after == _before
+            fail_msg: "{{ item.type }}:{{ item.name }} not restored: {{ _after }} vs {{ _before }}"
+            quiet: true
+          vars:
+            _before: "{{ t_acls_before | selectattr('type', 'equalto', item.type) | selectattr('name', 'equalto', item.name) | first | dict2items | selectattr('key', 'in', t_acl_cmp_keys) | items2dict }}"
+            _after: "{{ t_acls | selectattr('type', 'equalto', item.type) | selectattr('name', 'equalto', item.name) | first | dict2items | selectattr('key', 'in', t_acl_cmp_keys) | items2dict }}"
+          loop: "{{ t_drift }}"
+          loop_control:
+            label: "{{ item.type }}:{{ item.name }}"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Run firewall_policies role again after repair
+          include_role:
+            name: firewall_policies
+
+        - name: Verify no writes after repair
+          assert:
+            that: omada_writes == []
+            fail_msg: "Run after repair wrote: {{ omada_writes }}"
+            success_msg: "✓ Drift repaired; next run wrote nothing"
+
+    # ==========================================
+    # PHASE 9: REORDER around an unmanaged rule
+    # ==========================================
+    - name: "PHASE 9: REORDER - managed rules move, an unmanaged rule between them keeps its slot"
+      block:
+        - name: Only Test-Order-A (cleanup removes the rest)
+          set_fact:
+            omada_auto_cleanup: true
+            t_order_a: "{{ t_gw_base | combine({'name': 'Test-Order-A'}) }}"
+            t_order_b: "{{ t_gw_base | combine({'name': 'Test-Order-B', 'protocols': ['tcp'], 'source_vlans': [20], 'destination_vlans': [10]}) }}"
+
+        - name: Set config [A]
+          set_fact:
+            firewall_acl_rules: ["{{ t_order_a }}"]
+
+        - name: Run firewall_policies role with [A]
+          include_role:
+            name: firewall_policies
+
+        - name: Create unmanaged rule U directly on the controller
+          uri:
+            url: "{{ omada_api_base }}/setting/firewall/acls"
+            method: POST
+            headers: "{{ omada_headers }}"
+            body_format: json
+            body:
+              name: "Test-Unmanaged"
+              type: 0
+              status: true
+              policy: 1
+              protocols: [6]
+              sourceType: 0
+              sourceIds: ["{{ t_net20 }}"]
+              destinationType: 0
+              destinationIds: ["{{ t_net10 }}"]
+              direction: {wanInIds: [], vpnInIds: [], lanToWan: false, lanToLan: true}
+              biDirectional: false
+              ipSec: 0
+              stateMode: 0
+              syslog: false
+              customAclOsws: []
+              customAclStacks: []
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: _t_unmanaged
+          failed_when: (_t_unmanaged.json.errorCode | default(-1)) != 0
+
+        - name: Config [A, B] without cleanup
+          set_fact:
+            omada_auto_cleanup: false
+            omada_writes: []
+            firewall_acl_rules: ["{{ t_order_a }}", "{{ t_order_b }}"]
+
+        - name: Run firewall_policies role with [A, B]
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch rules
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Verify A=1, U=2, B=3 and only B was created
+          assert:
+            that:
+              - "omada_writes == ['firewall: create 0:Test-Order-B']"
+              - t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='name') | list == ['Test-Order-A', 'Test-Unmanaged', 'Test-Order-B']
+            fail_msg: "Writes {{ omada_writes }}, order {{ t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='name') | list }}"
+
+        - name: Config [B, A]
+          set_fact:
+            omada_writes: []
+            firewall_acl_rules: ["{{ t_order_b }}", "{{ t_order_a }}"]
+
+        - name: Run firewall_policies role with [B, A]
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch rules
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Verify B=1, U=2, A=3 after one reorder
+          assert:
+            that:
+              - "omada_writes == ['firewall: reorder type 0']"
+              - t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='name') | list == ['Test-Order-B', 'Test-Unmanaged', 'Test-Order-A']
+              - t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='index') | list == [1, 2, 3]
+            fail_msg: "Writes {{ omada_writes }}, order {{ t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='name') | list }}"
+            success_msg: "✓ Reordered B before A around the unmanaged rule"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Re-run firewall_policies role with [B, A]
+          include_role:
+            name: firewall_policies
+
+        - name: Verify no reorder on re-run
+          assert:
+            that: omada_writes == []
+            fail_msg: "Re-run wrote: {{ omada_writes }}"
+
+        - name: Enable cleanup
+          set_fact:
+            omada_auto_cleanup: true
+            omada_writes: []
+
+        - name: Run firewall_policies role with cleanup
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch rules
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Verify U was deleted and indexes compacted
+          assert:
+            that:
+              - "omada_writes == ['firewall: delete 0:Test-Unmanaged']"
+              - t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='name') | list == ['Test-Order-B', 'Test-Order-A']
+              - t_acls | selectattr('type', 'equalto', 0) | sort(attribute='index') | map(attribute='index') | list == [1, 2]
+            fail_msg: "Writes {{ omada_writes }}, rules {{ t_acls | selectattr('type', 'equalto', 0) | map(attribute='name') | list }}"
+            success_msg: "✓ Unmanaged rule removed by cleanup"
+
+    # ==========================================
+    # PHASE 10: (type, name) - same rule name in several ACL types, same group name in two group types
+    # ==========================================
+    - name: "PHASE 10: COLLISION - names unique per type only"
+      block:
+        - name: Add IP group and IP-Port group both named Test-Dup-Group
+          set_fact:
+            ip_groups: "{{ ip_groups + [{'name': 'Test-Dup-Group', 'description': 'type 0', 'addresses': ['192.0.2.60/32']}] }}"
+            ip_port_groups: "{{ ip_port_groups + [{'name': 'Test-Dup-Group', 'description': 'type 1', 'addresses': ['192.0.2.61/32'], 'ports': [443]}] }}"
+
+        - name: Run ip_groups role
+          include_role:
+            name: ip_groups
+
+        - name: Rules with colliding names (and keys the role must ignore)
+          set_fact:
+            omada_writes: []
+            firewall_acl_rules:
+              - "{{ t_gw_base | combine({'name': 'Test-Same-Name'}) }}"
+              - "{{ t_gw_base | combine({'name': 'Test-Same-Name', 'acl_type': 'switch', 'mirror': false, 'x_unknown_key': 1}) }}"
+              - name: "Test-Dup-Ref"
+                acl_type: eap
+                action: allow
+                enabled: true
+                protocols: [tcp]
+                source_type: ip_port_group
+                source_ip_groups: ["Test-Dup-Group"]
+                destination_type: ip_address_group
+                destination_ip_groups: ["Test-Dup-Group"]
+                mirror: true
+
+        - name: Run firewall_policies role
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch rules and groups
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Fetch groups
+          include_tasks: ../tasks/fetch_groups.yml
+
+        - name: Verify both same-name rules exist and the group references resolved by type
+          assert:
+            that:
+              - "'firewall: create 0:Test-Same-Name' in omada_writes"
+              - "'firewall: create 1:Test-Same-Name' in omada_writes"
+              - "'firewall: create 2:Test-Dup-Ref' in omada_writes"
+              - "omada_writes | select('search', '^firewall: (create|update) ') | list | length == 3"
+              - t_acls | selectattr('name', 'equalto', 'Test-Same-Name') | map(attribute='type') | sort | list == [0, 1]
+              - _ref.sourceType == 2
+              - _ref.sourceIds == [(t_groups | selectattr('type', 'equalto', 1) | selectattr('name', 'equalto', 'Test-Dup-Group') | first).groupId]
+              - _ref.destinationType == 1
+              - _ref.destinationIds == [(t_groups | selectattr('type', 'equalto', 0) | selectattr('name', 'equalto', 'Test-Dup-Group') | first).groupId]
+            fail_msg: "Collision handling wrong; writes {{ omada_writes }}, ref {{ _ref | default({}) }}"
+            success_msg: "✓ 0:Test-Same-Name and 1:Test-Same-Name coexist; group references resolved by type"
+          vars:
+            _ref: "{{ t_acls | selectattr('type', 'equalto', 2) | selectattr('name', 'equalto', 'Test-Dup-Ref') | first | default({}) }}"
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Re-run firewall_policies role
+          include_role:
+            name: firewall_policies
+
+        - name: Verify no writes with colliding names
+          assert:
+            that: omada_writes == []
+            fail_msg: "Re-run with colliding names wrote: {{ omada_writes }}"
+
+        - name: Create an unmanaged EAP rule named Test-Same-Name directly on the controller
+          uri:
+            url: "{{ omada_api_base }}/setting/firewall/acls"
+            method: POST
+            headers: "{{ omada_headers }}"
+            body_format: json
+            body:
+              name: "Test-Same-Name"
+              type: 2
+              status: true
+              policy: 1
+              protocols: [6]
+              sourceType: 0
+              sourceIds: ["{{ t_net10 }}"]
+              destinationType: 0
+              destinationIds: ["{{ t_net20 }}"]
+              biDirectional: false
+              ipSec: 0
+              stateMode: 0
+              syslog: false
+              customAclOsws: []
+              customAclStacks: []
+            validate_certs: "{{ verify_ssl | default(true) }}"
+            status_code: [200]
+            return_content: true
+          register: _t_eap_dup
+          failed_when: (_t_eap_dup.json.errorCode | default(-1)) != 0
+
+        - name: Reset write log
+          set_fact:
+            omada_writes: []
+
+        - name: Run firewall_policies role (cleanup)
+          include_role:
+            name: firewall_policies
+
+        - name: Fetch rules
+          include_tasks: ../tasks/fetch_acls.yml
+
+        - name: Verify only the EAP rule was deleted
+          assert:
+            that:
+              - "omada_writes == ['firewall: delete 2:Test-Same-Name']"
+              - t_acls | selectattr('name', 'equalto', 'Test-Same-Name') | map(attribute='type') | sort | list == [0, 1]
+            fail_msg: "Cleanup by (type, name) wrong; writes {{ omada_writes }}"
+            success_msg: "✓ Cleanup deleted 2:Test-Same-Name and kept the managed 0 and 1"
+
+    # ==========================================
+    # PHASE 11: REFUSALS - invalid config fails before any write
+    # ==========================================
+    - name: "PHASE 11: REFUSALS - bidirectional, MAC type, ambiguous group, duplicate (type, name)"
+      block:
+        - name: Configure invalid rules
+          set_fact:
+            omada_writes: []
+            firewall_acl_rules: >-
+              {{ firewall_acl_rules + [
+                   t_gw_base | combine({'name': 'Test-Bidir', 'bidirectional': true}),
+                   t_gw_base | combine({'name': 'Test-Mac', 'acl_type': 'switch', 'source_type': 'mac', 'source_ids': ['AA-BB-CC-DD-EE-01']}),
+                   {'name': 'Test-Ambiguous', 'acl_type': 'eap', 'action': 'allow', 'protocols': ['tcp'],
+                    'source_type': 'ip_group', 'source_ip_groups': ['Test-Dup-Group'], 'destination_type': 'network', 'destination_vlans': [20]},
+                   t_gw_base | combine({'name': 'Test-Same-Name'})] }}
+
+        - name: Run firewall_policies role (must fail)
+          block:
+            - name: Include firewall_policies role with invalid config
+              include_role:
+                name: firewall_policies
+
+            - name: Role did not fail
+              set_fact:
+                t_refused: false
+          rescue:
+            - name: Role failed as expected
+              set_fact:
+                t_refused: true
+                t_refusal_msg: "{{ ansible_failed_result.msg | string }}"
+
+        - name: Verify all refusals were reported and nothing was written
+          assert:
+            that:
+              - t_refused
+              - t_refusal_msg is search("Test-Bidir.*bidirectional")
+              - t_refusal_msg is search("unsupported source_type 'mac'")
+              - t_refusal_msg is search("Test-Dup-Group' exists both")
+              - t_refusal_msg is search('duplicate ACL rule [(]type:name[)] 0:Test-Same-Name')
+              - omada_writes == []
+            fail_msg: "Refusal wrong: refused={{ t_refused }}, msg={{ t_refusal_msg | default('') }}, writes={{ omada_writes }}"
+            success_msg: "✓ Invalid rules refused before any write"
+
     - name: Display Firewall test results
       debug:
         msg:
           - "SUCCESS: Firewall rules test passed"
-          - "  ✓ CREATE: Firewall rules created successfully"
-          - "  ✓ CREATE: Gateway LAN/WAN with IP-Port group works"
-          - "  ✓ UPDATE: Firewall rule renamed successfully"
-          - "  ✓ ORDERING: Rules are in correct index order (1, 2, 3)"
-          - "  ✓ IDEMPOTENCY: No changes on re-run"
-          - "  ✓ SWITCH/EAP: create, in-place update and idempotency verified on the controller"
+          - "  ✓ CREATE / UPDATE / rename (gateway, switch, EAP)"
+          - "  ✓ ORDERING: rules in config order"
+          - "  ✓ IDEMPOTENCE: no writes on re-run"
+          - "  ✓ DRIFT: status, policy, protocols (+order), source/destination ids and types, syslog, stateMode (+omitted), direction (omitted keys), etherType restored"
+          - "  ✓ REORDER around an unmanaged rule (one modifyIndex, then no-op)"
+          - "  ✓ (type, name): same rule name in gateway/switch/EAP, same group name as IP and IP-Port group"
+          - "  ✓ REFUSALS before any write; `mirror` and unknown keys ignored"
