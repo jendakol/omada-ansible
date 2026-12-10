@@ -12,6 +12,7 @@ class Controller:
     DHCP = "/setting/service/dhcp"
     GROUPS = "/setting/profiles/groups"
     ACLS = "/setting/firewall/acls"
+    MDNS = "/setting/service/mdns"
     ACL_TYPES = {"gateway": 0, "switch": 1, "eap": 2}
     # never returned by GET, required on every write (PUT replaces the rule)
     ACL_WRITE_ONLY = {"biDirectional": False, "ipSec": 0, "customAclOsws": [], "customAclStacks": []}
@@ -148,6 +149,16 @@ class Controller:
 
     def delete_network(self, name):
         self.site("DELETE", f"/setting/lan/networks/{self.networks()[name]['id']}")
+
+    def mdns_rules(self):
+        result = self.site("GET", self.MDNS + "?currentPage=1&currentPageSize=50")
+        return {r["name"]: r for r in result.get("data") or []}
+
+    def update_mdns(self, name, fields):
+        """Change fields of an mDNS rule behind the service's back."""
+        obj = self.mdns_rules()[name]
+        body = {k: obj[k] for k in ("name", "status", "type", "osg")}
+        self.site("PUT", f"{self.MDNS}/{obj['id']}", json={**body, **fields})
 
     def reservations(self):
         """DHCP reservations keyed by MAC."""

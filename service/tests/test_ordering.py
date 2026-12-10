@@ -34,7 +34,7 @@ class Fake(BaseResource):
 
 
 def engine(repo, resources):
-    return Engine(str(repo["inv"]), client_factory=FakeController(), resources=resources, collections={})
+    return Engine(str(repo["inv"]), client_factory=FakeController(), resources=resources, collections={}, singletons={})
 
 
 def site_yml_order(log):

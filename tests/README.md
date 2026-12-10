@@ -64,6 +64,13 @@ sync. The `vlans` scenarios create, update (subnet; no param-check, the controll
 touched); parity also covers the `vlans` role. The branch of a site with a gateway (`deviceMac` in the update
 payload) is not testable here.
 
+The mDNS rule of the test inventory (`services_multicast.yml`, copied into the e2e repo) is created by the baseline
+sync (the controller accepts mDNS rules on the gateway-less test site). `test_mdns_forwarding_singleton` (not in
+`e2e/resources.py`, whose entries are lists) checks the resolved network ids, an update, drift repair, that
+`enabled: false` and a reset leave the controller's rule alone, and the refusal of an unknown VLAN. Parity adds a
+client network that the same apply creates (`parity-lab`) and, after drift, lets Ansible (`--tags multicast`) restore
+the rule.
+
 Not covered: there is no gateway device, so actual traffic forwarding and WAN selection are not tested.
 
 Known gaps:

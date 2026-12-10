@@ -6,6 +6,7 @@ import itertools
 from omada_core import dhcp
 from omada_core import firewall as fw
 from omada_core import ip_groups as ipg
+from omada_core import multicast as mc
 from omada_core import port_forward as pf
 from omada_core import vlans
 from omada_core.client import OmadaError
@@ -119,8 +120,11 @@ def live_acl(name, acl_type, index, acl_id=None, **fields):
 
 
 class FakeController:
-    def __init__(self, rules=None, reservations=None, networks=NETWORKS, groups=None, acls=None):
+    def __init__(self, rules=None, reservations=None, networks=NETWORKS, groups=None, acls=None, mdns=None):
         self.rules = [copy.deepcopy(r) for r in rules or []]
+        self.mdns = [copy.deepcopy(r) for r in mdns or []]
+        self.mdns_unsupported = False  # the mDNS endpoint answers 404
+        self.fail_mdns = set()  # methods (POST, PUT) of mDNS writes that fail
         self.acls = [copy.deepcopy(a) for a in acls or []]
         self.fail_acls = set()  # (method, rule name), ("REORDER", type) of ACL writes that fail
         self.ignore_reorder = False  # modifyIndex answers success but changes nothing
@@ -150,6 +154,10 @@ class FakeController:
         pass
 
     def get_paged(self, path):
+        if path == mc.PATH:
+            if self.mdns_unsupported:
+                raise OmadaError(f"GET {mc.PATH}: HTTP 404", 404)
+            return copy.deepcopy(self.mdns)
         return copy.deepcopy({pf.PATH: self.rules, dhcp.PATH: self.reservations,
                               dhcp.NETWORKS_PATH: self.networks}[path])
 
@@ -161,6 +169,8 @@ class FakeController:
             return copy.deepcopy(WAN_RESULT)
         if path.startswith(vlans.PATH + "/"):
             return self._network_delete(method, path)
+        if path.startswith(mc.PATH):
+            return self._mdns(method, path, json)
         if path.startswith(dhcp.PATH):
             return self._dhcp(method, path, json)
         if path.startswith(ipg.PATH):
@@ -241,6 +251,18 @@ class FakeController:
             self.rules[idx].update(json)
         elif method == "DELETE":
             del self.rules[idx]
+        return None
+
+    def _mdns(self, method, path, body):
+        """mDNS rules: the list also carries `resource`; POST/PUT store the body as sent."""
+        if method in self.fail_mdns:
+            raise OmadaError(f"{method} {mc.PATH}: boom", 200, -1)
+        if method == "POST":
+            self.mdns.append(dict(copy.deepcopy(body), id=f"mdns-new-{next(self._ids)}", resource=0))
+            return None
+        obj = next(r for r in self.mdns if r["id"] == path.rsplit("/", 1)[1])
+        assert method == "PUT", method
+        obj.update(copy.deepcopy(body))
         return None
 
     def _dhcp(self, method, path, body):

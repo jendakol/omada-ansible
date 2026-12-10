@@ -11,7 +11,20 @@
       "properties": {
         "enabled": {
           "type": "boolean",
-          "description": "Enable multicast forwarding"
+          "description": "Enable multicast forwarding; false leaves the controller's rule alone"
+        },
+        "rule_name": {
+          "type": "string",
+          "default": "mDNS forward",
+          "description": "Name of the mDNS rule on the controller (the rule is found by it)"
+        },
+        "profile_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "default": ["buildIn-1", "buildIn-2", "buildIn-3", "buildIn-4", "buildIn-5", "buildIn-6", "buildIn-7", "buildIn-8", "buildIn-9", "buildIn-10"],
+          "description": "Service profile ids; default all ten built-in profiles"
         },
         "service_networks": {
           "type": "array",

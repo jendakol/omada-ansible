@@ -932,6 +932,153 @@ paths:
       - bearer: []
       summary: Set Ip Port Group
       x-required-scope: edit
+  /multicast-forwarding:
+    delete:
+      description: |-
+        Remove the mDNS forwarding from the inventory; it is then not configured.
+
+        Required scope: `edit`.
+      operationId: reset_multicast_forwarding
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MulticastEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+      security:
+      - bearer: []
+      summary: Reset Multicast Forwarding
+      x-required-scope: edit
+    get:
+      description: |-
+        The mDNS forwarding as defined in the inventory; `{}` when not set. One gateway rule, found by `rule_name`: apply creates it or updates it when it differs; it is never deleted (not by cleanup, `enabled: false` or reset).
+
+        Required scope: `read`.
+      operationId: get_multicast_forwarding
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Multicast'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: Get Multicast Forwarding
+      x-required-scope: read
+    patch:
+      description: |-
+        Patch the mDNS forwarding in the inventory (nothing is applied). Omitted fields stay, `null` removes a field; nested lists are replaced as a whole.
+
+        Required scope: `edit`.
+      operationId: set_multicast_forwarding
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MulticastFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MulticastEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Multicast Forwarding
+      x-required-scope: edit
+    put:
+      description: |-
+        Replace the mDNS forwarding in the inventory (nothing is applied). Omitted fields are removed, except secrets (write-only: they are kept; `null` removes one).
+
+        Required scope: `edit`.
+      operationId: replace_multicast_forwarding
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/MulticastFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MulticastEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Replace Multicast Forwarding
+      x-required-scope: edit
   /pending:
     get:
       description: |-
@@ -2477,6 +2624,121 @@ components:
       required:
       - position
       title: MoveRequest
+      type: object
+    Multicast:
+      description: mDNS forwarding as stored in the inventory YAML (one gateway rule on the controller).
+      properties:
+        client_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: VLAN names where the clients are
+          title: Client Networks
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: "false (or missing): the controller's rule is left alone"
+          title: Enabled
+        profile_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Service profiles; default buildIn-1 .. buildIn-10
+          title: Profile Ids
+        rule_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the rule; default 'mDNS forward'
+          title: Rule Name
+        service_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: VLAN names where the services are
+          title: Service Networks
+      title: Multicast
+      type: object
+    MulticastEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/Multicast'
+          - type: 'null'
+          description: The object after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: MulticastEdit
+      type: object
+    MulticastFields:
+      additionalProperties: false
+      description: |-
+        Inventory fields of the mDNS forwarding; omitted = unchanged, null = remove the key. Lists are replaced
+        as a whole.
+      properties:
+        client_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: VLAN names where the clients are, e.g. Trusted
+          title: Client Networks
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: "false: nothing is applied and the controller's rule stays"
+          title: Enabled
+        profile_ids:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: Service profile ids; default buildIn-1 .. buildIn-10
+          title: Profile Ids
+        rule_name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the rule on the controller; default 'mDNS forward'
+          title: Rule Name
+        service_networks:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: VLAN names (of the inventory) where the services are, e.g. IoT
+          title: Service Networks
+      title: MulticastFields
       type: object
     Pending:
       properties:

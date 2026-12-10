@@ -15,8 +15,8 @@ formatting), and `apply` pushes it to the controller and commits the edited file
 wiped by `omada_auto_cleanup` anyway.
 
 Covered resources: **VLANs / networks**, **DHCP reservations** (from the device registry), **IP / IP-Port groups**,
-**firewall ACL rules** (gateway, switch, EAP; including their order) and **port forwarding**. Other resources still go through the
-Ansible roles.
+**firewall ACL rules** (gateway, switch, EAP; including their order), **mDNS forwarding** and **port forwarding**.
+Other resources still go through the Ansible roles.
 
 ## Workflow
 
@@ -130,6 +130,10 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | PATCH | `/api/v1/firewall-rules/{acl_type}/{name}` | edit | create or patch; a new rule needs `position` |
 | POST | `/api/v1/firewall-rules/{acl_type}/{name}/move` | edit | `{"position": "first"}` (or `last`, `before:<name>`, `after:<name>`) |
 | DELETE | `/api/v1/firewall-rules/{acl_type}/{name}` | edit | |
+| GET | `/api/v1/multicast-forwarding` | read | the `multicast_forwarding` mapping from YAML (`{}` when not set) |
+| PUT | `/api/v1/multicast-forwarding` | edit | replace the mapping (omitted fields are removed) |
+| PATCH | `/api/v1/multicast-forwarding` | edit | create or patch; `null` removes a key; lists are replaced whole |
+| DELETE | `/api/v1/multicast-forwarding` | edit | remove the key from the YAML (the controller's rule stays) |
 | GET | `/api/v1/pending` | read | uncommitted inventory diff |
 | POST | `/api/v1/discard` | edit | revert files edited through the service |
 | POST | `/api/v1/plan` | read | |
@@ -173,6 +177,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
 `delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
 `delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
+`get_multicast_forwarding`, `set_multicast_forwarding` (`replace=true` = PUT), `reset_multicast_forwarding`,
 `pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
 
 ```bash
@@ -204,6 +209,26 @@ claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Author
 
 Untested without a gateway device: the update branch that sends `deviceMac` / `gateway` (only a site with a gateway
 has it).
+
+## mDNS forwarding
+
+`multicast_forwarding` (`services_multicast.yml`) is the first **singleton**: one mapping, not a list. It maps the
+inventory like the `multicast_services` role:
+
+- fields: `enabled`, `rule_name` (default `mDNS forward`), `service_networks`, `client_networks` (VLAN names of the
+  inventory; the primary network is also found as `LAN`) and `profile_ids` (default `buildIn-1` .. `buildIn-10`).
+  Unknown VLAN names are refused in edits and in the plan; a VLAN the same apply creates is fine (it is applied first);
+- one gateway rule (`type: 1`, `status: true`) is found **by name** on `setting/service/mdns` and created when missing.
+  An existing one is updated (`PUT .../mdns/{id}`) only when the role's `omada_matches` finds a difference: every
+  compared key the controller returns (`status`, `type`, `osg.profileIds`, `osg.serviceNetworks`,
+  `osg.clientNetworks`) must be equal, lists with the same order; other keys and other rules are ignored;
+- **never deleted**: no cleanup, and `enabled: false` (or a missing `enabled`), removing the key (`DELETE`) or an empty
+  inventory leave the controller's rule alone, as the role does. Renaming `rule_name` creates a second rule;
+- a controller answering 404 for the endpoint (mDNS not supported) is skipped without a finding (the role warns);
+- ordering: `requires = ("vlans",)`, so networks are created first and the rule's ids come from `ctx.id_of`;
+- rollback: after a failed apply the rule is restored from git HEAD (a PUT) when HEAD configures it. A rule created by
+  the failed apply is not deleted: the rollback reports it in its warnings, and refuses to run (with an error) when HEAD
+  has no `multicast_forwarding` at all (review a manual rollback plan).
 
 ## DHCP reservations
 
@@ -382,7 +407,8 @@ Adding a resource type (see `omada_core/resource.py`):
   `ops.SINGLETONS`; that gives `GET`/`PUT`/`PATCH`/`DELETE <path>` (operation ids `get_`/`replace_`/`set_`/
   `reset_<tool>`) and the MCP tools `get_<tool>`, `set_<tool>` (the request model's fields as arguments, plus
   `remove` and `replace`) and `reset_<tool>`. `tests/fake_singleton.py` is a complete example, exercised by
-  `tests/test_singleton.py` and `tests/test_guards.py`;
+  `tests/test_singleton.py` and `tests/test_guards.py`; the first real one is `multicast.py` (`multicast_forwarding`).
+  The e2e `Resource` entries are list-shaped, so a singleton gets its own test in `tests/e2e/test_service.py`;
 - a resource calling the controller's OpenAPI (`client.openapi_request`) builds every variable path part with
   `client.path_segment(name_or_id)` (percent-encoded); paths with dot segments, `?`, `#` or control characters are
   refused.

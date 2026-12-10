@@ -17,6 +17,7 @@ from omada_core.dhcp import normalize_mac
 from omada_core.engine import Engine
 from omada_core.secrets import mask
 
+from . import schemas as sch
 from .config import Token
 
 log = logging.getLogger("omada_api")
@@ -89,6 +90,20 @@ class VlanFields(BaseModel):
     dns_servers: list[str] | None = Field(None, description="One or two DNS servers (manual); omitted = automatic")
     domain: str | None = Field(None, description="Kept in the inventory but not applied (the vlans role ignores it)")
     lease_time: StrictInt | None = Field(None, description="DHCP lease time in minutes, at least 60; default 120")
+
+
+class MulticastFields(BaseModel):
+    """Inventory fields of the mDNS forwarding; omitted = unchanged, null = remove the key. Lists are replaced
+    as a whole."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool | None = Field(None, description="false: nothing is applied and the controller's rule stays")
+    rule_name: str | None = Field(None, description="Name of the rule on the controller; default 'mDNS forward'")
+    service_networks: list[str] | None = Field(None, description="VLAN names (of the inventory) where the services "
+                                                                 "are, e.g. IoT")
+    client_networks: list[str] | None = Field(None, description="VLAN names where the clients are, e.g. Trusted")
+    profile_ids: list[str] | None = Field(None, description="Service profile ids; default buildIn-1 .. buildIn-10")
 
 
 class IpEntry(BaseModel):
@@ -208,7 +223,12 @@ class SingletonApi:
     description: str = ""     # added to the REST and MCP descriptions
 
 
-SINGLETONS: list[SingletonApi] = []
+SINGLETONS: list[SingletonApi] = [
+    SingletonApi("multicast_forwarding", "/multicast-forwarding", "multicast_forwarding", "mDNS forwarding",
+                 MulticastFields, sch.Multicast,
+                 "One gateway rule, found by `rule_name`: apply creates it or updates it when it differs; it is "
+                 "never deleted (not by cleanup, `enabled: false` or reset)."),
+]
 
 
 class Ops:

@@ -47,6 +47,16 @@ class Vlan(BaseModel):
     lease_time: int | None = None
 
 
+class Multicast(BaseModel):
+    """mDNS forwarding as stored in the inventory YAML (one gateway rule on the controller)."""
+
+    enabled: bool | None = Field(None, description="false (or missing): the controller's rule is left alone")
+    rule_name: str | None = Field(None, description="Name of the rule; default 'mDNS forward'")
+    service_networks: list[str] | None = Field(None, description="VLAN names where the services are")
+    client_networks: list[str] | None = Field(None, description="VLAN names where the clients are")
+    profile_ids: list[str] | None = Field(None, description="Service profiles; default buildIn-1 .. buildIn-10")
+
+
 class Device(BaseModel):
     """A device registry entry as stored in the inventory YAML. With ip + network it gets a DHCP reservation."""
 

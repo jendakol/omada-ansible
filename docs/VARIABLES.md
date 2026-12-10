@@ -203,5 +203,12 @@ omada_port_forward_allowed_external_ports: ["80", "443"]
 ```yaml
 multicast_forwarding:
   enabled: true
-  services: [mdns]
+  rule_name: "mDNS forward"            # optional (default); the rule is found by this name
+  service_networks: ["IoT"]            # VLAN names where the services are
+  client_networks: ["Trusted", "Guest"]  # VLAN names where the clients are
+  profile_ids: ["buildIn-1", "buildIn-2"]  # optional; default buildIn-1 .. buildIn-10 (all built-in services)
+
+# - One gateway mDNS rule: created when missing, updated when it differs, never deleted
+# - `enabled: false` (or removing the key) leaves the controller's rule alone
+# - Network names must be VLANs of the controller (or of `vlans` when managed through omada-api)
 ```

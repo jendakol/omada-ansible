@@ -222,3 +222,38 @@ def test_mcp_create_and_delete(ctl, api):
                 assert sorted(ctl.port_forwards()) == [BASELINE]
 
     asyncio.run(run())
+
+
+def test_mdns_forwarding_singleton(api, ctl):
+    """The rule comes from the baseline sync; `enabled: false` and a reset leave it on the controller alone."""
+    ids = {n: o["id"] for n, o in ctl.networks().items()}
+
+    def clients():
+        return ctl.mdns_rules()["mDNS forward"]["osg"]["clientNetworks"]
+
+    both = ["Test-Trusted", "Test-IoT"]
+    assert ctl.mdns_rules()["mDNS forward"]["osg"]["serviceNetworks"] == [ids["Test-IoT"]]
+    assert clients() == [ids["Test-Trusted"]]
+    assert api.ok("GET", "/multicast-forwarding")["client_networks"] == ["Test-Trusted"]
+
+    api.ok("PATCH", "/multicast-forwarding", {"client_networks": both})
+    assert clients() == [ids["Test-Trusted"]], "an edit alone must not touch the controller"
+    api.apply(("update", "mDNS forward"))
+    assert clients() == [ids[n] for n in both]
+    assert api.plan()["changes"] == []
+
+    ctl.update_mdns("mDNS forward", {"status": False})  # drift
+    api.apply(("update", "mDNS forward"))
+    assert ctl.mdns_rules()["mDNS forward"]["status"] is True
+
+    status, _ = api.request("PATCH", "/multicast-forwarding", {"client_networks": ["no-such-vlan"]})
+    assert status == 422
+    api.ok("PATCH", "/multicast-forwarding", {"enabled": False, "client_networks": ["Test-Trusted"]})
+    assert api.plan()["changes"] == []
+    api.ok("DELETE", "/multicast-forwarding")
+    assert api.plan()["changes"] == []
+    assert clients() == [ids[n] for n in both]  # never deleted or changed
+
+    api.ok("PATCH", "/multicast-forwarding", {"service_networks": ["Test-IoT"], "client_networks": ["Test-Trusted"]})
+    api.apply(("update", "mDNS forward"))  # back to the baseline: applied edits are committed
+    assert clients() == [ids["Test-Trusted"]]

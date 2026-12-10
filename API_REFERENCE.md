@@ -1024,6 +1024,12 @@ DELETE /api/v2/sites/{siteId}/setting/service/mdns/{ruleId}
 - `serviceNetworks`: Network IDs where services are located (e.g., IoT VLAN with smart devices)
 - `clientNetworks`: Network IDs where clients are located (e.g., Trusted/Guests VLANs with phones/laptops)
 - Forwards mDNS/Bonjour traffic between client and service networks
+- The list is paged (`currentPage`, `currentPageSize`); a 404 means the controller version has no mDNS API (the role
+  skips with a warning, omada-api skips silently)
+- The `multicast_services` role and omada-api find the rule by `name` (`rule_name`, default `mDNS forward`), create it
+  when missing and `PUT` it only when `status`, `type`, `osg.profileIds`, `osg.serviceNetworks` or
+  `osg.clientNetworks` differ from what the controller returns (lists compare with the same order; other keys are
+  ignored). They never `DELETE` a rule. `POST` and `PUT` bodies are the one shown above (`PUT` takes the same body)
 
 ## Firewall ACL - Reorder Rules
 
