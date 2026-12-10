@@ -14,7 +14,7 @@
         "oneOf": [
           {
             "description": "Regular SSID with password",
-            "required": ["password", "security"],
+            "required": ["password"],
             "not": {"required": ["ppsk_profile"]}
           },
           {
@@ -40,7 +40,7 @@
               {"type": "string"},
               {"type": "integer", "minimum": 1, "maximum": 4094}
             ],
-            "description": "VLAN ID (not used with PPSK)"
+            "description": "VLAN id (number) of a VLAN of the inventory (not used with PPSK)"
           },
           "password": {
             "type": "string",
@@ -50,7 +50,7 @@
           "security": {
             "type": "string",
             "enum": ["wpa2_personal", "wpa3_personal", "wpa2_wpa3_personal", "wpa2-personal", "wpa3-personal", "wpa2-wpa3-personal"],
-            "description": "Security type"
+            "description": "Not used: the role writes security 4 for PPSK, else 3 (WPA2/WPA3 personal); omada-api warns on other values"
           },
           "enabled": {
             "type": "boolean",
@@ -71,7 +71,7 @@
             "type": "string",
             "enum": ["2.4ghz", "5ghz", "6ghz", "2.4+5ghz", "2.4+5+6ghz"],
             "default": "2.4+5+6ghz",
-            "description": "WiFi band (PPSK doesn't support 6GHz)"
+            "description": "Not used: the role writes 2.4+5ghz for PPSK (no 6GHz), else 2.4+5+6ghz; omada-api warns on other values"
           },
           "mac_based_vlan": {
             "type": "boolean",
@@ -80,7 +80,7 @@
           },
           "default_network": {
             "type": "string",
-            "description": "Default network for unknown devices (MAC-based VLAN)"
+            "description": "Not used (MAC-based VLAN is not implemented); omada-api warns when it is set"
           }
         }
       }

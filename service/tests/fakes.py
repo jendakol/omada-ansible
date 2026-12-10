@@ -10,6 +10,7 @@ from omada_core import multicast as mc
 from omada_core import port_forward as pf
 from omada_core import ppsk_profiles as ppsk
 from omada_core import vlans
+from omada_core import wifi_ssids as wifi
 from omada_core.client import OmadaError
 
 WAN1 = "1_00000000000000000000000000000001"
@@ -126,9 +127,23 @@ def live_ppsk(name, entries, pid=None, ssids=()):
             "ppsk": [{"name": n, "psk": p, "mac": "", **({"vlan": v} if v else {})} for n, p, v in entries]}
 
 
+def live_ssid(item, network=None, profile=None, ssid_id=None, **extra):
+    """An SSID as the controller stores it: the body the role would send for the inventory item `item`
+    (see wifi_ssids.desired_state), with the group id in wlanId and a few keys the role does not send."""
+    body = wifi.body(wifi.desired_state([item])[0], network, profile)
+    return _as_listed({**body, "id": ssid_id or f"ssid-{item['name']}", "wlanId": "wlan-1", "site": "site-1",
+                       "rateLimit": {**body["rateLimit"], "rateLimitId": "rl-1"}, **extra})
+
+
+def _as_listed(body):
+    """The list item names the enabled flag `ssidEnable` (the write body has `enable`) and has no wlanId."""
+    out = {k: v for k, v in body.items() if k not in ("enable", "wlanId")}
+    return {**out, "ssidEnable": body["enable"]}
+
+
 class FakeController:
     def __init__(self, rules=None, reservations=None, networks=NETWORKS, groups=None, acls=None, mdns=None,
-                 ppsk_profiles=None):
+                 ppsk_profiles=None, ssids=None, wlans=({"id": "wlan-1", "name": "Default"},)):
         self.rules = [copy.deepcopy(r) for r in rules or []]
         self.mdns = [copy.deepcopy(r) for r in mdns or []]
         self.mdns_unsupported = False  # the mDNS endpoint answers 404
@@ -143,6 +158,9 @@ class FakeController:
         self.fail = set()  # (method, MAC) of DHCP writes that fail
         self.ppsk = [copy.deepcopy(p) for p in ppsk_profiles or []]
         self.fail_ppsk = set()  # (method, profile name) of PPSK writes that fail
+        self.wlans = [copy.deepcopy(w) for w in wlans]
+        self.ssids = [copy.deepcopy(s) for s in ssids or []]  # of the first WLAN group
+        self.fail_ssids = set()  # (method, SSID name) of SSID writes that fail
         self.openapi_calls = []  # (method, path, json) of OpenAPI requests
         self.reject_vlans = set()  # VLAN ids that param-check refuses
         self.fail_networks = set()  # (method, VLAN id) of network writes that fail (POST, PUT, DELETE)
@@ -168,6 +186,10 @@ class FakeController:
             if self.mdns_unsupported:
                 raise OmadaError(f"GET {mc.PATH}: HTTP 404", 404)
             return copy.deepcopy(self.mdns)
+        if path == wifi.WLANS_PATH:
+            return copy.deepcopy(self.wlans)
+        if path == f"{wifi.WLANS_PATH}/wlan-1/ssids":  # the list items carry the passphrase in clear text
+            return copy.deepcopy(self.ssids)
         return copy.deepcopy({pf.PATH: self.rules, dhcp.PATH: self.reservations,
                               dhcp.NETWORKS_PATH: self.networks}[path])
 
@@ -179,6 +201,8 @@ class FakeController:
             return copy.deepcopy(WAN_RESULT)
         if path.startswith(vlans.PATH + "/"):
             return self._network_delete(method, path)
+        if path.startswith(wifi.WLANS_PATH):
+            return self._ssid(method, path, json)
         if path.startswith(ppsk.PATH):
             return self._ppsk(method, path, json, params)
         if path.startswith(mc.PATH):
@@ -200,6 +224,28 @@ class FakeController:
             self.fail_after.discard((method, rule))
             raise OmadaError(f"{method} {pf.PATH}: timeout", None, None)
         return result
+
+    def _ssid(self, method, path, json):
+        """SSIDs of the group wlan-1 (reads go through get_paged); writes take the whole body."""
+        _, group, kind, *rest = path[len(wifi.WLANS_PATH):].split("/")
+        assert group == "wlan-1" and kind == "ssids", path
+        sid = rest[0] if rest else None
+        if method == "GET":  # as controller 6.3: there is no detail endpoint
+            raise OmadaError(f"GET {path}: HTTP 200, errorCode -1600: Unsupported request path.", 200, -1600)
+        name = json["name"] if method == "POST" else next(s["name"] for s in self.ssids if s["id"] == sid)
+        if (method, name) in self.fail_ssids:
+            raise OmadaError(f"{method} {path}: boom", 200, -1)
+        if method == "POST":
+            assert json["wlanId"] == ""
+            self.ssids.append({**_as_listed(copy.deepcopy(json)), "id": f"ssid-new-{next(self._ids)}"})
+            return {"ssidId": self.ssids[-1]["id"]}
+        idx = next(i for i, s in enumerate(self.ssids) if s["id"] == sid)
+        if method == "DELETE":
+            del self.ssids[idx]
+            return None
+        assert method == "PATCH"
+        self.ssids[idx] = {**_as_listed(copy.deepcopy(json)), "id": sid}
+        return None
 
     def _ppsk(self, method, path, json, params):
         """PPSK profiles: the list has no entries; the detail has them with clear-text passwords."""

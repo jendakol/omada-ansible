@@ -84,6 +84,21 @@ RESOURCES = {
         updated={"entries": [{"name": "alice", "psk": "e2e-pass-alice", "vlan": 20},
                              {"name": "bob", "psk": "e2e-pass-bob-2"}]},
     ),
+    "wifi_ssids": Resource(
+        path="/wifi-ssids",
+        name="e2e-ssid",
+        baseline=("Test-SSID", "Test-PPSK-SSID"),  # created by the wifi role before the service tests
+        create={"password": "e2e-pass-one-1", "vlan": 10},
+        update={"password": "e2e-pass-two-2", "vlan": 20, "broadcast_ssid": False},  # a password is write-only
+        rogue={"name": "e2e-rogue", "psk": "e2e-pass-rogue-1", "vlan": 10},
+        drift={"psk": "e2e-pass-drifted", "broadcast": False},
+        live=lambda ctl: ctl.ssids(),
+        drop=lambda ctl, name: ctl.delete_ssid(name),
+        direct_create=lambda ctl, f: ctl.create_ssid(f["name"], f["psk"], f.get("vlan")),
+        direct_update=lambda ctl, name, fields: ctl.update_ssid(name, fields),
+        created={"enable": True, "broadcast": True, "security": 3, "band": 7, "vlan": 10, "psk": "e2e-pass-one-1"},
+        updated={"broadcast": False, "vlan": 20, "psk": "e2e-pass-two-2"},
+    ),
     "port_forward": Resource(
         path="/port-forwards",
         name="e2e-web",

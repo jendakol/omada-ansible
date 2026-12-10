@@ -26,16 +26,19 @@ from omada_core.ip_groups import IP_KEY as IPG, PORT_KEY as IPPG
 from omada_core.port_forward import INVENTORY_KEY as PF
 from omada_core.ppsk_profiles import KEY as PPSK
 from omada_core.vlans import VLANS_KEY as VLANS
+from omada_core.wifi_ssids import KEY as WIFI
 from omada_core.secrets import mask
 
 from . import __version__
 from . import config as cfg
 from . import schemas as sch
 from .ops import (POSITION, SINGLETONS, AclType, DeviceFields, FirewallRuleFields, IpEntry, IpGroupFields,
-                  IpPortGroupFields, Ops, PortForwardFields, PpskEntry, PpskProfileFields, ScopeError, SingletonApi, VlanFields, current_token)
+                  IpPortGroupFields, Ops, PortForwardFields, PpskEntry, PpskProfileFields, ScopeError, SingletonApi, VlanFields, WifiSsidFields,
+                  current_token)
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
-Workflow: change VLANs (set_vlan / delete_vlan), PPSK profiles (set_ppsk_profile / delete_ppsk_profile), port forwards (set_port_forward / delete_port_forward), devices and their DHCP
+Workflow: change VLANs (set_vlan / delete_vlan), PPSK profiles (set_ppsk_profile / delete_ppsk_profile), Wi-Fi SSIDs
+(set_wifi_ssid / delete_wifi_ssid), port forwards (set_port_forward / delete_port_forward), devices and their DHCP
 reservations (set_device / delete_device), IP groups (set_ip_group / delete_ip_group), IP-Port groups
 (set_ip_port_group / delete_ip_port_group) or firewall ACL rules (set_firewall_rule / move_firewall_rule /
 delete_firewall_rule); this only edits YAML,
@@ -218,6 +221,36 @@ def build_mcp(ops: Ops, singletons: list[SingletonApi] = ()) -> MCPServer:  # ty
         """Remove a PPSK profile from the inventory (YAML only; apply deletes it on the controller when cleanup is
         on)."""
         return await run(ops.delete, "delete_ppsk_profile", PPSK, name)
+
+    @mcp.tool()
+    async def list_wifi_ssids() -> list[dict[str, Any]]:
+        """List Wi-Fi SSIDs as defined in the inventory (YAML); passwords are masked."""
+        return await run(ops.list_items, "list_wifi_ssids", WIFI)
+
+    @mcp.tool()
+    async def set_wifi_ssid(name: str, password: str | None = None, ppsk_profile: str | None = None,
+                            vlan: int | None = None, enabled: bool | None = None, broadcast_ssid: bool | None = None,
+                            guest_network: bool | None = None, mac_based_vlan: bool | None = None,
+                            security: str | None = None, band: str | None = None,
+                            default_network: str | None = None, remove: list[str] | None = None) -> dict[str, Any]:
+        """Create or update a Wi-Fi SSID in the inventory (YAML only, nothing is applied).
+
+        A new SSID needs a `password` (write-only: never returned, shown only as a masked fingerprint in plans) or a
+        `ppsk_profile` (a PPSK profile of the inventory; the passwords come from it). `vlan` is the id of an inventory
+        VLAN. `security`, `band` and `default_network` are kept but not applied: the role computes security and band
+        itself (plans warn). Only the first WLAN group of the controller is managed. Apply deletes SSIDs missing
+        from the inventory when omada_auto_cleanup is on and the inventory lists at least one SSID.
+        """
+        fields = _fields(WifiSsidFields, remove, password=password, ppsk_profile=ppsk_profile, vlan=vlan,
+                         enabled=enabled, broadcast_ssid=broadcast_ssid, guest_network=guest_network,
+                         mac_based_vlan=mac_based_vlan, security=security, band=band, default_network=default_network)
+        return await run(ops.upsert, "set_wifi_ssid", WIFI, name, fields)
+
+    @mcp.tool()
+    async def delete_wifi_ssid(name: str) -> dict[str, Any]:
+        """Remove a Wi-Fi SSID from the inventory (YAML only; apply deletes it on the controller when cleanup is on
+        and other SSIDs remain in the inventory)."""
+        return await run(ops.delete, "delete_wifi_ssid", WIFI, name)
 
     @mcp.tool()
     async def list_devices() -> list[dict[str, Any]]:
@@ -674,6 +707,34 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
                              "cleanup is on, after the SSIDs.", 404, 422))
     def delete_ppsk_profile(name: str) -> dict[str, Any]:
         return ops.delete("delete_ppsk_profile", PPSK, name)
+
+    @api.get("/wifi-ssids", response_model=list[sch.WifiSsid],
+             **op("read", "Wi-Fi SSIDs as defined in the inventory (passwords are never returned)."))
+    def list_wifi_ssids() -> list[dict[str, Any]]:
+        return ops.list_items("list_wifi_ssids", WIFI)
+
+    @api.get("/wifi-ssids/{name:path}", response_model=sch.WifiSsid,
+             **op("read", "One Wi-Fi SSID from the inventory.", 404))
+    def get_wifi_ssid(name: str) -> dict[str, Any]:
+        for s in ops.list_items("get_wifi_ssid", WIFI):
+            if s.get("name") == name:
+                return s
+        raise HTTPException(404, "SSID not found")
+
+    @api.patch("/wifi-ssids/{name:path}", response_model=sch.WifiSsidEdit,
+               **op("edit", "Create or patch a Wi-Fi SSID in the inventory (nothing is applied). A new SSID needs a "
+                            "`password` (write-only) or a `ppsk_profile`; `vlan` is the id of an inventory VLAN. "
+                            "`security`, `band` and `default_network` are kept but not applied (the role computes "
+                            "them; plans warn). Only the first WLAN group of the controller is managed.", 422))
+    def set_wifi_ssid(name: str, fields: WifiSsidFields) -> dict[str, Any]:
+        return ops.upsert("set_wifi_ssid", WIFI, name, fields)
+
+    @api.delete("/wifi-ssids/{name:path}", response_model=sch.WifiSsidEdit,
+                **op("edit", "Remove a Wi-Fi SSID from the inventory; apply deletes it on the controller when "
+                             "cleanup is on and other SSIDs remain in the inventory (an empty list leaves the "
+                             "controller alone, as the role).", 404, 422))
+    def delete_wifi_ssid(name: str) -> dict[str, Any]:
+        return ops.delete("delete_wifi_ssid", WIFI, name)
 
     @api.get("/devices", response_model=list[sch.Device],
              **op("read", "Devices of the inventory registry. Devices with ip + network get a DHCP reservation."))

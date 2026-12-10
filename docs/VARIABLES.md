@@ -136,6 +136,9 @@ wifi_ssids:
     enabled: true
     guest_network: true
 ```
+`vlan` is a VLAN id (an inventory VLAN). `band`, `security` and `default_network` are accepted but not used: the role
+sets security 4 / band 2.4+5 GHz for PPSK and security 3 / band 2.4+5+6 GHz otherwise (omada-api warns when the
+inventory says something else). An SSID is rewritten only when it differs from the controller, passphrase included.
 
 #### IP Groups
 ```yaml

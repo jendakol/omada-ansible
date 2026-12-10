@@ -1739,6 +1739,184 @@ paths:
       - bearer: []
       summary: Set Vlan
       x-required-scope: edit
+  /wifi-ssids:
+    get:
+      description: |-
+        Wi-Fi SSIDs as defined in the inventory (passwords are never returned).
+
+        Required scope: `read`.
+      operationId: list_wifi_ssids
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/WifiSsid'
+                title: Response List Wifi Ssids
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Wifi Ssids
+      x-required-scope: read
+  /wifi-ssids/{name}:
+    delete:
+      description: |-
+        Remove a Wi-Fi SSID from the inventory; apply deletes it on the controller when cleanup is on and other SSIDs remain in the inventory (an empty list leaves the controller alone, as the role).
+
+        Required scope: `edit`.
+      operationId: delete_wifi_ssid
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiSsidEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Delete Wifi Ssid
+      x-required-scope: edit
+    get:
+      description: |-
+        One Wi-Fi SSID from the inventory.
+
+        Required scope: `read`.
+      operationId: get_wifi_ssid
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiSsid'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Wifi Ssid
+      x-required-scope: read
+    patch:
+      description: |-
+        Create or patch a Wi-Fi SSID in the inventory (nothing is applied). A new SSID needs a `password` (write-only) or a `ppsk_profile`; `vlan` is the id of an inventory VLAN. `security`, `band` and `default_network` are kept but not applied (the role computes them; plans warn). Only the first WLAN group of the controller is managed.
+
+        Required scope: `edit`.
+      operationId: set_wifi_ssid
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/WifiSsidFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WifiSsidEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Wifi Ssid
+      x-required-scope: edit
 components:
   schemas:
     ApplyFailure:
@@ -1855,7 +2033,7 @@ components:
             vlans: the `lanNetwork` part; reorder: the type and the managed order'
           title: Payload
         resource:
-          description: Resource type, e.g. vlans | dhcp | ppsk_profiles | ip_groups | ip_port_groups | 
+          description: Resource type, e.g. vlans | dhcp | ppsk_profiles | wifi_ssids | ip_groups | ip_port_groups | 
             firewall_acl_rules | port_forward
           title: Resource
           type: string
@@ -3485,6 +3663,166 @@ components:
           description: IPv4 CIDR, e.g. '192.168.10.0/24'; the gateway is always .1
           title: Subnet
       title: VlanFields
+      type: object
+    WifiSsid:
+      description: A Wi-Fi SSID as stored in the inventory YAML (the password is not shown).
+      properties:
+        band:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Not applied (the role computes it)
+          title: Band
+        broadcast_ssid:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Broadcast Ssid
+        default_network:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Not applied (the role ignores it)
+          title: Default Network
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Enabled
+        guest_network:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Guest Network
+        mac_based_vlan:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Not implemented
+          title: Mac Based Vlan
+        name:
+          title: Name
+          type: string
+        ppsk_profile:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ppsk Profile
+        security:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Not applied (the role computes it)
+          title: Security
+        vlan:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: VLAN id of an inventory VLAN
+          title: Vlan
+      required:
+      - name
+      title: WifiSsid
+      type: object
+    WifiSsidEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/WifiSsid'
+          - type: 'null'
+          description: The SSID after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: WifiSsidEdit
+      type: object
+    WifiSsidFields:
+      additionalProperties: false
+      description: |-
+        Inventory fields of a Wi-Fi SSID; omitted = unchanged, null = remove the key. A new SSID needs a password
+        or a ppsk_profile.
+      properties:
+        band:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Kept but not applied (the role writes 2.4+5 GHz for PPSK, else 2.4+5+6 GHz)
+          title: Band
+        broadcast_ssid:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Default true; false hides the SSID
+          title: Broadcast Ssid
+        default_network:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Kept but not applied (the role ignores it)
+          title: Default Network
+        enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Default true
+          title: Enabled
+        guest_network:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Guest network isolation; default true with a ppsk_profile, else false
+          title: Guest Network
+        mac_based_vlan:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'Not implemented: the SSID then gets no fixed VLAN'
+          title: Mac Based Vlan
+        password:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Passphrase, at least 8 characters; write-only. Not used with ppsk_profile (the passwords come 
+            from the profile)
+          title: Password
+          writeOnly: true
+        ppsk_profile:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of a PPSK profile of the inventory
+          title: Ppsk Profile
+        security:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Kept in the inventory but not applied (the role always writes PPSK or the same personal mode)
+          title: Security
+        vlan:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: VLAN id (1-4094) of an inventory VLAN; omitted = no fixed VLAN
+          title: Vlan
+      title: WifiSsidFields
       type: object
   securitySchemes:
     bearer:

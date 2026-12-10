@@ -21,6 +21,7 @@ from . import multicast as mc
 from . import port_forward as pf
 from . import ppsk_profiles as ppsk
 from . import vlans
+from . import wifi_ssids as wifi
 from .changes import ApplyError, DanglingReference, InventoryError
 from .client import OmadaClient, OmadaError
 from .gitops import Git, GitError
@@ -33,10 +34,10 @@ PLAN_TTL = 15 * 60
 STATE_FILE = "omada-api-state.json"  # in the git dir
 CLEANUP_KEY = "omada_auto_cleanup"
 # Registered in site.yml role order; planning and applying follow `requires` (see resource.ordered).
-RESOURCES: list[Resource] = [vlans.Vlans(), dhcp.Reservations(), ppsk.PpskProfiles(), ipg.IpGroups(), ipg.IpPortGroups(), fw.AclRules(),
+RESOURCES: list[Resource] = [vlans.Vlans(), dhcp.Reservations(), ppsk.PpskProfiles(), wifi.WifiSsids(), ipg.IpGroups(), ipg.IpPortGroups(), fw.AclRules(),
                               mc.Multicast(), pf.PortForwards()]
 # Inventory lists the service edits.
-COLLECTIONS: dict[str, Collection] = {c.key: c for c in (vlans.COLLECTION, dhcp.COLLECTION, ppsk.COLLECTION, ipg.IP_COLLECTION, ipg.PORT_COLLECTION,
+COLLECTIONS: dict[str, Collection] = {c.key: c for c in (vlans.COLLECTION, dhcp.COLLECTION, ppsk.COLLECTION, wifi.COLLECTION, ipg.IP_COLLECTION, ipg.PORT_COLLECTION,
                                                            fw.COLLECTION, pf.COLLECTION)}
 # Inventory mappings the service edits (one object per key).
 SINGLETONS: dict[str, Singleton] = {mc.SINGLETON.key: mc.SINGLETON}

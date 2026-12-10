@@ -276,3 +276,34 @@ def test_ppsk_passwords_are_compared_but_never_shown(api, ctl):
     status, body = api.request("PATCH", "/ppsk-profiles/e2e-bad", {"entries": [{"name": "a", "psk": "x-fake-psk",
                                                                                "vlan": "no-such-vlan"}]})
     assert status == 422 and "x-fake-psk" not in json.dumps(body)
+
+
+def test_ssid_passphrase_is_compared_but_never_shown(api, ctl):
+    api.ok("PATCH", "/wifi-ssids/e2e-ssid", {"password": "e2e-secret-one", "vlan": 20})
+    api.apply(("create", "e2e-ssid"))
+    assert ctl.ssids()["e2e-ssid"]["psk"] == "e2e-secret-one" and ctl.ssids()["e2e-ssid"]["vlan"] == 20
+    assert api.plan()["changes"] == []
+
+    ctl.update_ssid("e2e-ssid", {"psk": "e2e-secret-two"})  # only the passphrase
+    plan = api.plan()
+    assert api.changes(plan) == [("update", "e2e-ssid")]
+    assert "e2e-secret" not in json.dumps(plan) and "e2e-secret" not in json.dumps(api.ok("GET", "/wifi-ssids"))
+    api.ok("POST", "/apply", {"plan_id": plan["id"]})
+    assert ctl.ssids()["e2e-ssid"]["psk"] == "e2e-secret-one"
+
+    status, body = api.request("PATCH", "/wifi-ssids/e2e-bad", {"password": "x-fake-psk-1", "vlan": 99})
+    assert status == 422 and "x-fake-psk" not in json.dumps(body)
+
+
+def test_ssid_of_a_ppsk_profile(api, ctl):
+    api.ok("PATCH", "/ppsk-profiles/e2e-ppsk", {"entries": [{"name": "a", "psk": "e2e-secret-ppsk"}]})
+    api.ok("PATCH", "/wifi-ssids/e2e-ssid", {"ppsk_profile": "e2e-ppsk"})
+    api.apply(("create", "e2e-ppsk"), ("create", "e2e-ssid"))
+    ssid = ctl.ssids()["e2e-ssid"]
+    assert (ssid["security"], ssid["band"], ssid["pmfMode"], ssid["psk"]) == (4, 3, 3, None)
+    assert ssid["ppskProfileId"] == ctl.ppsk_profiles()["e2e-ppsk"]["id"]
+    assert api.plan()["changes"] == []
+    api.ok("DELETE", "/wifi-ssids/e2e-ssid")  # the profile may only go after the SSID
+    api.ok("DELETE", "/ppsk-profiles/e2e-ppsk")
+    api.apply(("delete", "e2e-ppsk"), ("delete", "e2e-ssid"))
+    assert "e2e-ssid" not in ctl.ssids() and "e2e-ppsk" not in ctl.ppsk_profiles()

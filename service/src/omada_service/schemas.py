@@ -61,6 +61,21 @@ class PpskProfile(BaseModel):
     entries: list[PpskEntry] | None = None
 
 
+class WifiSsid(BaseModel):
+    """A Wi-Fi SSID as stored in the inventory YAML (the password is not shown)."""
+
+    name: str
+    ppsk_profile: str | None = None
+    vlan: int | None = Field(None, description="VLAN id of an inventory VLAN")
+    enabled: bool | None = None
+    broadcast_ssid: bool | None = None
+    guest_network: bool | None = None
+    mac_based_vlan: bool | None = Field(None, description="Not implemented")
+    security: str | None = Field(None, description="Not applied (the role computes it)")
+    band: str | None = Field(None, description="Not applied (the role computes it)")
+    default_network: str | None = Field(None, description="Not applied (the role ignores it)")
+
+
 class Multicast(BaseModel):
     """mDNS forwarding as stored in the inventory YAML (one gateway rule on the controller)."""
 
@@ -161,6 +176,10 @@ class PpskProfileEdit(EditResult):
     item: PpskProfile | None = Field(None, description="The profile after the edit (created/updated)")
 
 
+class WifiSsidEdit(EditResult):
+    item: WifiSsid | None = Field(None, description="The SSID after the edit (created/updated)")
+
+
 class PortForwardEdit(EditResult):
     item: PortForward | None = Field(None, description="The rule after the edit (created/updated)")
 
@@ -205,7 +224,7 @@ class FieldChange(BaseModel):
 
 class Change(BaseModel):
     action: Literal["create", "update", "delete", "reorder"]
-    resource: str = Field(description="Resource type, e.g. vlans | dhcp | ppsk_profiles | ip_groups | ip_port_groups | "
+    resource: str = Field(description="Resource type, e.g. vlans | dhcp | ppsk_profiles | wifi_ssids | ip_groups | ip_port_groups | "
                                       "firewall_acl_rules | port_forward")
     name: str = Field(description="Object name; firewall rules: <acl_type>/<name>; reorder: the acl_type")
     id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp, the groupId "

@@ -269,6 +269,18 @@ Body: {
 }
 ```
 
+### Create / Delete SSID
+```
+POST   /api/v2/sites/{siteId}/setting/wlans/{wlanId}/ssids            (body as in the PATCH examples above)
+DELETE /api/v2/sites/{siteId}/setting/wlans/{wlanId}/ssids/{ssidId}
+```
+`GET .../ssids/{ssidId}` does not exist on controller 6.3 (`errorCode -1600: Unsupported request path`). The items of
+the list (`GET .../ssids`) carry the SSID body, `pskSetting.securityKey` and
+`vlanSetting.customConfig.lanNetworkVlanIds` included. The `wifi` role and omada-api compare the list item of every
+SSID of the inventory (first WLAN group only) with the keys they send (loosely typed; `wlanId` is sent empty and left
+out; the network -> VLAN map as a whole), passphrase included, before writing. That the list item echoes `band`,
+`pmfMode`, `guestNetEnable` etc. unchanged is an assumption confirmed only by the e2e suite. The role always sends band 3 / security 4 / pmfMode 3 for PPSK, else 7 / 3 / 2.
+
 ## PPSK (Private Pre-Shared Key) Profiles
 
 ### List PPSK Profiles

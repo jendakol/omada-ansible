@@ -111,6 +111,29 @@ class PpskProfileFields(BaseModel):
     entries: list[PpskEntry] | None = Field(None, description="Replaced as a whole; entries are matched by name")
 
 
+class WifiSsidFields(BaseModel):
+    """Inventory fields of a Wi-Fi SSID; omitted = unchanged, null = remove the key. A new SSID needs a password
+    or a ppsk_profile."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    password: str | None = Field(None, json_schema_extra=sch.WRITE_ONLY,
+                                 description="Passphrase, at least 8 characters; write-only. Not used with "
+                                             "ppsk_profile (the passwords come from the profile)")
+    ppsk_profile: str | None = Field(None, description="Name of a PPSK profile of the inventory")
+    vlan: StrictInt | None = Field(None, description="VLAN id (1-4094) of an inventory VLAN; omitted = no fixed VLAN")
+    enabled: bool | None = Field(None, description="Default true")
+    broadcast_ssid: bool | None = Field(None, description="Default true; false hides the SSID")
+    guest_network: bool | None = Field(None, description="Guest network isolation; default true with a "
+                                                         "ppsk_profile, else false")
+    mac_based_vlan: bool | None = Field(None, description="Not implemented: the SSID then gets no fixed VLAN")
+    security: str | None = Field(None, description="Kept in the inventory but not applied (the role always writes "
+                                                   "PPSK or the same personal mode)")
+    band: str | None = Field(None, description="Kept but not applied (the role writes 2.4+5 GHz for PPSK, "
+                                              "else 2.4+5+6 GHz)")
+    default_network: str | None = Field(None, description="Kept but not applied (the role ignores it)")
+
+
 class MulticastFields(BaseModel):
     """Inventory fields of the mDNS forwarding; omitted = unchanged, null = remove the key. Lists are replaced
     as a whole."""

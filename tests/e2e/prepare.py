@@ -39,7 +39,8 @@ def inventory_repo():
     source = "/ansible/tests/inventories/test"
     shutil.copy(source + "/hosts.yml", inv)
     for name in ("infra_devices.yml", "infra_networks.yml", "nat_port_forward.yml", "security_ip_groups.yml",
-                 "security_firewall.yml", "services_multicast.yml", "wireless_ppsk.yml"):
+                 "security_firewall.yml", "services_multicast.yml", "wireless_ppsk.yml",
+                 "wireless_ssids.yml"):
         shutil.copy(f"{source}/group_vars/all/{name}", inv + "/group_vars/all/")
     with open(inv + "/group_vars/all/00_controller.yml", "w") as f:
         f.write("---\nomada_auto_cleanup: true\n")

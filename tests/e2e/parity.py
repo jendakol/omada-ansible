@@ -1,7 +1,7 @@
 """Service and Ansible roles must agree on the same inventory. Steps around two ansible-playbook runs:
-seed  - create a VLAN, a PPSK profile, the mDNS rule's client networks, port forwards, a DHCP reservation, IP groups and firewall rules (and reorder them) through the service;
+seed  - create a VLAN, a PPSK profile, two SSIDs, the mDNS rule's client networks, port forwards, a DHCP reservation, IP groups and firewall rules (and reorder them) through the service;
         Ansible must then report changed=0
-drift - change the mDNS rule, delete a rule, the reservation, an IP-Port group and an ACL, change an ACL and the ACL order behind both;
+drift - change an SSID, delete an SSID, change the mDNS rule, delete a rule, the reservation, an IP-Port group and an ACL, change an ACL and the ACL order behind both;
         Ansible must then repair them
 check - after Ansible's repair the service must have nothing to do"""
 import sys
@@ -20,6 +20,8 @@ if step == "seed":
     api.ok("PATCH", "/ppsk-profiles/parity-ppsk", {"entries": [  # VLANs by name (one of this apply) and by number
         {"name": "p1", "psk": "parity-pass-one", "vlan": "parity-lab"},
         {"name": "p2", "psk": "parity-pass-two", "vlan": "Test-IoT"}, {"name": "p3", "psk": "parity-pass-three"}]})
+    api.ok("PATCH", "/wifi-ssids/parity-ssid", {"password": "parity-wifi-pass", "vlan": 45})  # a VLAN of this apply
+    api.ok("PATCH", "/wifi-ssids/parity-ppsk-ssid", {"ppsk_profile": "parity-ppsk"})  # a profile of this apply
     api.ok("PATCH", "/port-forwards/parity-dev",
            {"external_port": "8082", "forward_port": "22", "forward_device": "test-device-2"})
     api.ok("PATCH", "/port-forwards/parity-udp",
@@ -45,7 +47,7 @@ if step == "seed":
         "direction": {"lan_to_lan": False, "lan_to_wan": True}})
     api.ok("POST", "/firewall-rules/gateway/Test-Gateway-LAN-WAN-IP-Port-Group/move", {"position": "first"})
     api.apply(("create", "parity-lab"), ("update", "mDNS forward"), ("create", "parity-ppsk"),
-              ("create", "parity-dev"), ("create", "parity-udp"), ("create", "parity-host"),
+              ("create", "parity-ssid"), ("create", "parity-ppsk-ssid"), ("create", "parity-dev"), ("create", "parity-udp"), ("create", "parity-host"),
               ("create", "parity-group"), ("create", "parity-group"), ("create", "eap/parity-eap"),
               ("create", "switch/parity-switch"), ("create", "gateway/parity-wan"), ("reorder", "switch"),
               ("reorder", "gateway"))
@@ -57,6 +59,8 @@ elif step == "drift":
     ctl.update_ppsk_profile("parity-ppsk", [{"name": "p1", "psk": "parity-drifted", "vlan": 45},
                                             {"name": "p2", "psk": "parity-pass-two", "vlan": 20},
                                             {"name": "p3", "psk": "parity-pass-three"}])
+    ctl.update_ssid("parity-ssid", {"psk": "parity-wifi-drifted", "vlan": 20})
+    ctl.delete_ssid("parity-ppsk-ssid")
     ctl.delete_port_forward("parity-udp")
     ctl.delete_reservation(PARITY_MAC)
     ctl.delete_acl("eap", "parity-eap")  # before its IP-Port group: the controller refuses a used group
@@ -68,6 +72,9 @@ elif step == "check":
     clients = ctl.mdns_rules()["mDNS forward"]["osg"]["clientNetworks"]
     assert clients == [ctl.networks()[n]["id"] for n in ("Test-Trusted", "parity-lab")], "Ansible did not repair mDNS"
     assert ctl.ppsk_profiles()["parity-ppsk"]["entries"][0]["psk"] == "parity-pass-one", "Ansible did not repair PPSK"
+    ssids = ctl.ssids()
+    assert (ssids["parity-ssid"]["psk"], ssids["parity-ssid"]["vlan"]) == ("parity-wifi-pass", 45), "Ansible did not repair the SSID"
+    assert ssids["parity-ppsk-ssid"]["ppskProfileId"] == ctl.ppsk_profiles()["parity-ppsk"]["id"], "Ansible did not recreate the PPSK SSID"
     assert "parity-udp" in ctl.port_forwards(),"Ansible did not recreate the rule"
     assert ctl.reservations()[PARITY_MAC]["clientName"] == "parity-client", "Ansible did not recreate the reservation"
     assert ctl.groups(1)["parity-group"]["portList"] == ["8000-8010", "53"], "Ansible did not recreate the group"

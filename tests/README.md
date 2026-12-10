@@ -72,6 +72,15 @@ plan shows an update without the password. Parity creates a profile whose entrie
 requires the role to report `changed=0` for it (the role's compare against the real detail response), and lets
 Ansible restore a drifted password.
 
+The SSIDs of the test inventory (`wireless_ssids.yml`: one with a password and VLAN, one with the PPSK profile above)
+are created by the `wifi` role (`--tags vlans,ppsk,wifi`; SSIDs work on the gateway-less test site) and are the
+baseline of the `wifi_ssids` resource (lifecycle scenarios as for the other lists; `omada.py` reads the SSID
+list, passphrase included). `test_ssid_passphrase_is_compared_but_never_shown` changes only the passphrase behind
+the service, `test_ssid_of_a_ppsk_profile` creates a PPSK SSID with its profile in one apply and deletes both in
+the safe order. Parity creates an SSID on a VLAN of the same apply and a PPSK SSID on a profile of the same apply,
+requires the `wifi` role to report `changed=0` for them (its compare against the real list items), and lets
+Ansible restore a drifted SSID and recreate a deleted one.
+
 The mDNS rule of the test inventory (`services_multicast.yml`, copied into the e2e repo) is created by the baseline
 sync (the controller accepts mDNS rules on the gateway-less test site). `test_mdns_forwarding_singleton` (not in
 `e2e/resources.py`, whose entries are lists) checks the resolved network ids, an update, drift repair, that
@@ -201,9 +210,10 @@ The per-test phases only assert that controller state did not change. For a stri
 by name; logs go to `/tmp/omada-idempotence.*` (may contain request data). The site is cleaned up afterwards
 (`--keep-site` to keep it).
 
-Known exception (the controller never returns the SSID password, so a change cannot be detected without
-rewriting): `wifi: Update SSID` reports `changed` on every run. `ppsk_profiles` compares the profile detail
-(entry name, password, VLAN; the detail GET returns the passwords in clear text) and writes only on a difference.
+There is no known exception: the controller returns the SSID passphrase and the PPSK passwords in clear text, so
+`wifi` compares the SSID list item and PATCHes only on a difference (`omada_matches` over the fields the role sends,
+passphrase included), and `ppsk_profiles` compares the profile detail (entry name, password, VLAN) and writes only on a
+difference.
 
 ### Independence
 

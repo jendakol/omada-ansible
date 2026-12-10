@@ -14,6 +14,7 @@ class Controller:
     ACLS = "/setting/firewall/acls"
     MDNS = "/setting/service/mdns"
     PPSK = "/setting/profiles/ppsk"
+    WLANS = "/setting/wlans"
     ACL_TYPES = {"gateway": 0, "switch": 1, "eap": 2}
     # never returned by GET, required on every write (PUT replaces the rule)
     ACL_WRITE_ONLY = {"biDirectional": False, "ipSec": 0, "customAclOsws": [], "customAclStacks": []}
@@ -178,6 +179,57 @@ class Controller:
 
     def delete_ppsk_profile(self, name):
         self.site("DELETE", f"{self.PPSK}/{self.ppsk_profiles()[name]['id']}")
+
+    def _ssids_path(self):
+        """SSIDs of the first WLAN group (the only one the role and the service manage)."""
+        wlan = self.site("GET", self.WLANS + "?currentPage=1&currentPageSize=50")["data"][0]["id"]
+        return f"{self.WLANS}/{wlan}/ssids"
+
+    def ssids(self):
+        """SSIDs by name from the list (the items carry the passphrase in clear text; there is no detail endpoint).
+        `vlan`: VLAN number of the fixed VLAN or None; `psk`: the passphrase or None (PPSK)."""
+        out = {}
+        for d in self.site("GET", self._ssids_path() + "?currentPage=1&currentPageSize=100")["data"]:
+            s = d
+            vs = d.get("vlanSetting") or {}
+            ids = (vs.get("customConfig") or {}).get("lanNetworkVlanIds") or {}
+            out[d["name"]] = {
+                "id": s["id"], "name": d["name"], "enable": d.get("ssidEnable"), "broadcast": d.get("broadcast"),
+                "band": d.get("band"), "security": d.get("security"), "guestNetEnable": d.get("guestNetEnable"),
+                "pmfMode": d.get("pmfMode"), "psk": (d.get("pskSetting") or {}).get("securityKey"),
+                "vlan": next((v for vs_ in ids.values() for v in vs_), None) if vs.get("mode") == 1 else None,
+                "ppskProfileId": (d.get("ppskSetting") or {}).get("ppskProfileId")}
+        return out
+
+    def _ssid_body(self, name, psk, vlan=None, enable=True, broadcast=True):
+        """What the wifi role sends for a password SSID."""
+        net = next((n["id"] for n in self.networks().values() if n.get("vlan") == vlan), None) if vlan else None
+        return {
+            "name": name, "band": 7, "enable": enable, "guestNetEnable": False, "security": 3, "broadcast": broadcast,
+            "vlanSetting": {"mode": 1, "customConfig": {"customMode": 0, "lanNetworkVlanIds": {net: [vlan]}}}
+            if net else {"mode": 0},
+            "pskSetting": {"securityKey": psk, "encryptionPsk": 3, "versionPsk": 4, "gikRekeyPskEnable": False},
+            "rateLimit": {"downLimitEnable": False, "upLimitEnable": False},
+            "ssidRateLimit": {"downLimitEnable": False, "upLimitEnable": False}, "wlanScheduleEnable": False,
+            "rateAndBeaconCtrl": {"rate2gCtrlEnable": False, "rate5gCtrlEnable": False, "rate6gCtrlEnable": False},
+            "macFilterEnable": False, "wlanId": "", "enable11r": False, "pmfMode": 2,
+            "multiCastSetting": {"multiCastEnable": True, "arpCastEnable": True, "filterEnable": False,
+                                 "ipv6CastEnable": True, "channelUtil": 100},
+            "greEnable": False, "prohibitWifiShare": False, "mloEnable": False}
+
+    def create_ssid(self, name, psk, vlan=None):
+        """A password SSID created behind the service's back."""
+        self.site("POST", self._ssids_path(), json=self._ssid_body(name, psk, vlan))
+
+    def update_ssid(self, name, fields):
+        """Change `psk`, `vlan` or `broadcast` of a password SSID behind the service's back (the
+        rest is what the role sends)."""
+        current = self.ssids()[name]
+        new = {k: current[k] for k in ("psk", "vlan", "enable", "broadcast")} | fields
+        self.site("PATCH", f"{self._ssids_path()}/{current['id']}", json=self._ssid_body(name, **new))
+
+    def delete_ssid(self, name):
+        self.site("DELETE", f"{self._ssids_path()}/{self.ssids()[name]['id']}")
 
     def mdns_rules(self):
         result = self.site("GET", self.MDNS + "?currentPage=1&currentPageSize=50")

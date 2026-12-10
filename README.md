@@ -27,7 +27,7 @@ including:
 [`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
 `omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
 change against the live controller and applies it in about a second, committing the edited YAML to git.
-Currently covers VLANs (networks), PPSK profiles (passwords write-only, plans show only a fingerprint), mDNS forwarding, port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
+Currently covers VLANs (networks), PPSK profiles and Wi-Fi SSIDs (passwords write-only, plans show only a fingerprint), mDNS forwarding, port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
 
 ### What is missing
 
@@ -413,6 +413,11 @@ Configures wireless networks (SSIDs).
 - Client isolation
 - Guest network settings
 - Hidden SSID support
+- `band` (2.4+5 GHz with PPSK, else 2.4+5+6 GHz) and the security mode (PPSK or WPA2/WPA3 personal) are computed by
+  the role: `band`, `security` and `default_network` in the inventory are not used
+- An SSID is written only when it differs: each existing SSID of the list (the controller returns the passphrase
+  in clear text there) is compared with what the role would send, passphrase included
+- Only the first WLAN group is managed; auto-cleanup removes SSIDs missing from a non-empty `wifi_ssids`
 
 #### ip_groups
 

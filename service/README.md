@@ -14,7 +14,7 @@ The YAML inventory in git remains the **source of truth**. The API edits the YAM
 formatting), and `apply` pushes it to the controller and commits the edited files. Direct controller edits would be
 wiped by `omada_auto_cleanup` anyway.
 
-Covered resources: **VLANs / networks**, **PPSK profiles**, **DHCP reservations** (from the device registry), **IP / IP-Port groups**,
+Covered resources: **VLANs / networks**, **PPSK profiles**, **Wi-Fi SSIDs**, **DHCP reservations** (from the device registry), **IP / IP-Port groups**,
 **firewall ACL rules** (gateway, switch, EAP; including their order), **mDNS forwarding** and **port forwarding**.
 Other resources still go through the Ansible roles.
 
@@ -117,6 +117,10 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/ppsk-profiles/{name}` | read | |
 | PATCH | `/api/v1/ppsk-profiles/{name}` | edit | create or patch; `entries` is replaced as a whole, an entry without `psk` keeps its password |
 | DELETE | `/api/v1/ppsk-profiles/{name}` | edit | |
+| GET | `/api/v1/wifi-ssids` | read | SSIDs from YAML (passwords never returned) |
+| GET | `/api/v1/wifi-ssids/{name}` | read | |
+| PATCH | `/api/v1/wifi-ssids/{name}` | edit | create (needs `password` or `ppsk_profile`) or patch; an omitted `password` keeps the stored one |
+| DELETE | `/api/v1/wifi-ssids/{name}` | edit | |
 | GET | `/api/v1/devices` | read | device registry from YAML |
 | GET | `/api/v1/devices/{name}` | read | |
 | PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
@@ -178,7 +182,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ## MCP
 
-Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_ppsk_profiles`, `set_ppsk_profile`, `delete_ppsk_profile`, `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
+Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_ppsk_profiles`, `set_ppsk_profile`, `delete_ppsk_profile`, `list_wifi_ssids`, `set_wifi_ssid`, `delete_wifi_ssid`, `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
 `delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
 `delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
 `get_multicast_forwarding`, `set_multicast_forwarding` (`replace=true` = PUT), `reset_multicast_forwarding`,
@@ -230,8 +234,8 @@ has it).
   being shown, and the REST/MCP responses never contain `psk` (write-only). Editing: `entries` is replaced as a
   whole, entries are matched by `name`, and an entry without `psk` keeps the stored password (a new entry needs one);
 - cleanup (`omada_auto_cleanup`) deletes profiles missing from the inventory. Ordering: `requires = ("vlans",)`; the
-  deletes wait for the last phase (not `inline_deletes`), so the future SSID resource (`requires = ("ppsk_profiles",)`)
-  has switched profiles before the old one is deleted, and the controller refuses to delete one an SSID still uses;
+  deletes wait for the last phase (not `inline_deletes`), so `wifi_ssids` (`requires` it) has switched or deleted its
+  SSIDs before the old profile is deleted, and the controller refuses to delete one an SSID still uses;
 - references: `entries.vlan` must name an inventory VLAN by name or number; a VLAN cannot be deleted or get another
   number while an entry refers to it by number (by name it can: the new number is applied). Unlike the role, an
   unresolvable VLAN name is an error, not 0;
@@ -239,6 +243,48 @@ has it).
 
 Assumptions about the real detail response (verified only by the e2e suite): `result.ppsk[]` entries carry `name`,
 `psk` and an integer `vlan`; a missing or 0 `vlan` means none.
+
+## Wi-Fi SSIDs
+
+`wifi_ssids` (`wireless_ssids.yml`) maps the inventory like the `wifi` role (`ensure_ssid.yml`, `cleanup.yml`):
+
+- fields: `name` (max 32 characters), `password` (at least 8; required unless `ppsk_profile` is set, then it is ignored
+  with a plan warning), `ppsk_profile` (name of an inventory PPSK profile), `vlan` (VLAN **id** of an inventory VLAN),
+  `enabled` (true), `broadcast_ssid` (true), `guest_network` (true with `ppsk_profile`, else false), `mac_based_vlan`
+  (not implemented: no fixed VLAN, plan warning). `vlan` is applied also with `ppsk_profile`, as the role does;
+- `enabled: false` is **not applied**: controller 6.3 ignores `enable` and `ssidEnable` on create and update (probed in
+  e2e; the SSID stays enabled). It is not compared either, so there is no endless update; the plan warns;
+- ignored, as in the role: `security`, `band` and `default_network` stay in the inventory but the role computes the
+  values: security 4 for PPSK else 3, band 3 (2.4+5 GHz) for PPSK else 7 (2.4+5+6 GHz), pmfMode 3 / 2. The plan warns when
+  the inventory says something else (a `band` other than what is written, a `security` other than `wpa2_wpa3_personal`
+  or any with PPSK, any `default_network`). `security` is optional here (the role used to fail without it);
+- only the **first WLAN group** of the controller is managed (a site without one gives a plan violation, the role
+  skips silently). Identity: the SSID name. Create is `POST setting/wlans/{wlan}/ssids`, update is `PATCH` with the
+  whole body, delete is `DELETE`; a rename is create + delete (as the role);
+- compared: the items of the SSID list (`GET .../ssids`; there is no per-SSID GET on 6.3) carry
+  `pskSetting.securityKey` in **clear text**. The keys of the body the controller
+  returns are compared like `omada_matches` does (loose types, `wlanId` left out), the network -> VLAN map as a whole
+  (a subset match would miss an SSID bound to another network); a changed passphrase shows in the plan as a changed
+  fingerprint (`fields["pskSetting.securityKey"]`, `payload.pskSetting.securityKey` = `***<fingerprint>`);
+  `password` is write-only in REST/MCP (an edit without it keeps the stored one) and never in a response, plan,
+  audit record, state file or commit message;
+- cleanup (`omada_auto_cleanup`) deletes SSIDs of the first group missing from the inventory, but **only when the
+  inventory lists at least one SSID**: without the key or with an empty list the controller is left alone (as the role,
+  whose cleanup needs a non-empty `wifi_ssids`), so deleting the last SSID in the inventory does not delete it on the
+  controller;
+- ids: the VLAN id is turned into the network id (controller networks plus inventory VLANs the plan creates: the
+  placeholder `new:vlans:<name>` is resolved at apply), the PPSK profile name into the profile id (live, or the
+  placeholder `new:ppsk_profiles:<name>`). Unlike the role, an unknown VLAN id is an error (the role then silently writes
+  "no fixed VLAN") and a profile of the inventory that does not exist yet is created first;
+- ordering: `requires = ("vlans", "ppsk_profiles")`; deletes run before the deletes of those (the controller refuses to
+  delete a profile an SSID uses, and a network an SSID is bound to);
+- references: `vlan` must be the id of an inventory VLAN, `ppsk_profile` the name of an inventory profile; neither can
+  be deleted (a VLAN also not get another id) while an SSID refers to it.
+
+Assumptions about the real responses (verified only by the e2e suite): the list items of `GET setting/wlans/{wlan}/ssids`
+carry the body keys the role sends (`pskSetting.securityKey`, `vlanSetting.customConfig.lanNetworkVlanIds`,
+`ppskSetting.ppskProfileId`, `band`, `pmfMode`, ...) with the values that were sent; `GET .../ssids/{id}` does not
+exist on 6.3 (the fake refuses it too).
 
 ## mDNS forwarding
 
