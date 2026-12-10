@@ -59,7 +59,7 @@ elif step == "drift":
     ctl.update_ppsk_profile("parity-ppsk", [{"name": "p1", "psk": "parity-drifted", "vlan": 45},
                                             {"name": "p2", "psk": "parity-pass-two", "vlan": 20},
                                             {"name": "p3", "psk": "parity-pass-three"}])
-    ctl.update_ssid("parity-ssid", {"psk": "parity-wifi-drifted", "vlan": 20})
+    ctl.update_ssid("parity-ssid", {"psk": "parity-wifi-drifted", "vlan": 20, "enable": False})
     ctl.delete_ssid("parity-ppsk-ssid")
     ctl.delete_port_forward("parity-udp")
     ctl.delete_reservation(PARITY_MAC)

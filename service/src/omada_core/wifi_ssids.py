@@ -97,7 +97,7 @@ def body(want: dict[str, Any], network_id: str | None = None, profile_id: str | 
             if network_id and want.get("vlan") is not None and not want["mac_based_vlan"] else {"mode": 0})
     psk = {"encryptionPsk": 3, "versionPsk": 2 if ppsk else 4, "gikRekeyPskEnable": False}
     out: dict[str, Any] = {
-        "name": want["name"], "band": BAND_PPSK if ppsk else BAND_OTHER, "enable": want["enabled"],
+        "name": want["name"], "band": BAND_PPSK if ppsk else BAND_OTHER, "ssidEnable": want["enabled"],
         "guestNetEnable": want["guest"], "security": SECURITY_PPSK if ppsk else SECURITY_PERSONAL,
         "broadcast": want["broadcast"], "vlanSetting": vlan,
         "pskSetting": psk if ppsk else {"securityKey": want["password"], **psk},
@@ -115,8 +115,7 @@ def body(want: dict[str, Any], network_id: str | None = None, profile_id: str | 
     return out
 
 
-ENABLE_NOTE = ("controller 6.3 ignores `enable`/`ssidEnable` on create and update (probed in e2e): "
-               "the SSID is always enabled")
+ENABLE_KEY = "ssidEnable"  # honoured on create only; an existing SSID is switched by a separate PATCH
 NETWORK_VLANS = "vlanSetting.customConfig.lanNetworkVlanIds"
 
 
@@ -127,10 +126,7 @@ def _vlan_map(value: dict[str, Any]) -> dict[str, list[str]]:
 def changed_fields(have: dict[str, Any], want: dict[str, Any], path: str = "") -> dict[str, list[Any]]:
     """Leaves of the body that differ as the role's omada_matches sees it (only keys the controller returns).
     `wlanId` is sent empty, so it is not compared. The network -> VLAN map is compared as a whole (a subset match
-    would not notice an SSID bound to another network). `enable` is not compared (see ENABLE_NOTE);
-    keys of the body the list never returns (wlanId, ppskSetting?, ...) cannot be compared."""
-    if not path and isinstance(have, dict):
-        have = {k: v for k, v in have.items() if k != "enable"}  # not compared: see ENABLE_NOTE
+    would not notice an SSID bound to another network). Keys of the body the list never returns (wlanId, ppskSetting?, ...) cannot be compared."""
     if path == NETWORK_VLANS:
         same = isinstance(have, dict) and _vlan_map(have) == _vlan_map(want)
         return {} if same else {path: [have, want]}
@@ -214,7 +210,12 @@ def apply(client: OmadaClient, changes: list[Change], ctx: ApplyContext) -> list
             if c.action == "create":
                 client.site_request("POST", base, json=_resolved(c.payload or {}, ctx))
             elif c.action == "update":
-                client.site_request("PATCH", f"{base}/{path_segment(c.id)}", json=_resolved(c.payload or {}, ctx))
+                payload = c.payload or {}
+                if set(c.fields or {}) - {ENABLE_KEY}:  # the update ignores ssidEnable
+                    client.site_request("PATCH", f"{base}/{path_segment(c.id)}", json=_resolved(payload, ctx))
+                if ENABLE_KEY in (c.fields or {}):
+                    client.openapi_request("PATCH", f"/wireless-network/ssids/{path_segment(c.id)}/enable",
+                                           json={ENABLE_KEY: payload[ENABLE_KEY]})
             else:
                 client.site_request("DELETE", f"{base}/{path_segment(c.id)}")
         except OmadaError as e:
@@ -259,8 +260,6 @@ class WifiSsids(BaseResource):
             if isinstance(security, str) and (ppsk or _norm(security) not in SECURITY_NAMES):
                 out.append(f"{who}: security is not applied, the role always writes "
                            + ("PPSK" if ppsk else "the same personal mode (WPA2/WPA3)"))
-            if i.get("enabled") is False:
-                out.append(f"{who}: enabled: false is not applied, {ENABLE_NOTE}")
             if i.get("default_network") is not None:
                 out.append(f"{who}: default_network is not applied")
             if i.get("mac_based_vlan") is True:

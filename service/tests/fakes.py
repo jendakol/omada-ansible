@@ -136,9 +136,8 @@ def live_ssid(item, network=None, profile=None, ssid_id=None, **extra):
 
 
 def _as_listed(body):
-    """The list item names the enabled flag `ssidEnable` (the write body has `enable`) and has no wlanId."""
-    out = {k: v for k, v in body.items() if k not in ("enable", "wlanId")}
-    return {**out, "ssidEnable": body["enable"]}
+    """The list item has no wlanId."""
+    return {k: v for k, v in body.items() if k != "wlanId"}
 
 
 class FakeController:
@@ -244,7 +243,8 @@ class FakeController:
             del self.ssids[idx]
             return None
         assert method == "PATCH"
-        self.ssids[idx] = {**_as_listed(copy.deepcopy(json)), "id": sid}
+        # as controller 6.3: the update ignores ssidEnable (it has a separate endpoint)
+        self.ssids[idx] = {**_as_listed(copy.deepcopy(json)), "id": sid, "ssidEnable": self.ssids[idx]["ssidEnable"]}
         return None
 
     def _ppsk(self, method, path, json, params):
@@ -279,6 +279,14 @@ class FakeController:
         self.openapi_calls.append((method, path, copy.deepcopy(json)))
         if method != "GET" and self.on_write:
             self.on_write(method, path)
+        if path.startswith("/wireless-network/ssids/") and path.endswith("/enable"):
+            assert method == "PATCH" and set(json) == {"ssidEnable"}
+            sid = path.split("/")[3]
+            name = next(s["name"] for s in self.ssids if s["id"] == sid)
+            if ("ENABLE", name) in self.fail_ssids:
+                raise OmadaError(f"{method} {path}: boom", 200, -1)
+            next(s for s in self.ssids if s["id"] == sid)["ssidEnable"] = json["ssidEnable"]
+            return None
         lan = json["lanNetwork"] if "lanNetwork" in (json or {}) else json
         if path == "/networks/param-check":
             if any(n["vlan"] == lan["vlan"] for n in self.networks):  # as probed: updates must not call this

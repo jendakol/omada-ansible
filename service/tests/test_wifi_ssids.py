@@ -51,7 +51,7 @@ def test_payload_follows_the_role_for_a_password_ssid():
     assert (b["band"], b["security"], b["pmfMode"], b["guestNetEnable"]) == (7, 3, 2, False)
     assert b["pskSetting"] == {"securityKey": PW1, "encryptionPsk": 3, "versionPsk": 4, "gikRekeyPskEnable": False}
     assert b["vlanSetting"] == {"mode": 1, "customConfig": {"customMode": 0, "lanNetworkVlanIds": {"net-iot": [20]}}}
-    assert "ppskSetting" not in b and b["wlanId"] == "" and b["enable"] is True and b["broadcast"] is True
+    assert "ppskSetting" not in b and b["wlanId"] == "" and b["ssidEnable"] is True and b["broadcast"] is True
 
 
 def test_payload_follows_the_role_for_a_ppsk_ssid():
@@ -67,7 +67,7 @@ def test_flags_and_vlan_forms():
     (w,) = ws.desired_state([{"name": "x", "password": PW1, "vlan": " 20 ", "enabled": False, "broadcast_ssid": False,
                               "guest_network": True}])
     b = ws.body(w, "n")
-    assert (w["vlan"], b["enable"], b["broadcast"], b["guestNetEnable"]) == (20, False, False, True)
+    assert (w["vlan"], b["ssidEnable"], b["broadcast"], b["guestNetEnable"]) == (20, False, False, True)
     (m,) = ws.desired_state([{"name": "m", "password": PW1, "vlan": 20, "mac_based_vlan": True}])
     assert ws.body(m, "n")["vlanSetting"] == {"mode": 0}  # as the role: no fixed VLAN
 
@@ -217,7 +217,7 @@ def test_create_update_delete_and_ids(repo_dev, ctl):
     assert changes(plan) == [("wifi_ssids", "update", "home"), ("wifi_ssids", "create", "guest")]
     e.apply(plan["id"])
     by = {s["name"]: s for s in ctl.ssids}
-    assert by["home"]["pskSetting"]["securityKey"] == "new-fake-pass-3" and by["home"]["ssidEnable"] is False and "enable" not in by["home"]
+    assert by["home"]["pskSetting"]["securityKey"] == "new-fake-pass-3" and by["home"]["ssidEnable"] is False
     assert by["guest"]["vlanSetting"]["customConfig"]["lanNetworkVlanIds"] == {"net-off": [30]}
     assert e.plan()["changes"] == []
     e.delete("wifi_ssids", "guest")
@@ -430,8 +430,26 @@ def test_passphrase_changes_stay_out_of_the_pending_diff(client):
     assert PW1 not in pending and PW2 not in pending
 
 
-def test_enable_is_not_compared_and_disabling_warns(hctl):
-    hctl.ssids[0]["ssidEnable"] = False  # the controller ignores `enable` writes, so it is no drift
-    assert plan_of(hctl, [HOME]) == []
-    w = ws.WifiSsids().warnings({"wifi_ssids": [{**HOME, "enabled": False}]})
-    assert any("enabled: false is not applied" in x for x in w)
+def test_enable_is_compared_and_switched_by_its_own_endpoint(repo_dev, ctl):
+    e = engine(repo_dev, ctl)
+    seed(e)
+    e.upsert("wifi_ssids", "home", {"enabled": False})
+    plan = e.plan()
+    assert [(c["action"], c["fields"]) for c in plan["changes"]] == [("update", {"ssidEnable": {"from": True, "to": False}})]
+    ctl.calls.clear()
+    e.apply(plan["id"])
+    assert ctl.ssids[0]["ssidEnable"] is False
+    assert not [c for c in ctl.calls if c[0] == "PATCH"]  # only the enable endpoint, no body update
+    assert ctl.openapi_calls[-1] == ("PATCH", f"/wireless-network/ssids/{ctl.ssids[0]['id']}/enable", {"ssidEnable": False})
+    assert e.plan()["changes"] == []
+    e.upsert("wifi_ssids", "home", {"enabled": True, "broadcast_ssid": False})  # both: body update, then enable
+    e.apply(e.plan()["id"])
+    assert ctl.ssids[0]["ssidEnable"] is True and ctl.ssids[0]["broadcast"] is False
+
+
+def test_a_new_ssid_is_created_disabled(repo_dev, ctl):
+    e = engine(repo_dev, ctl)
+    seed(e)
+    e.upsert("wifi_ssids", "off", {"password": PW2, "enabled": False})
+    e.apply(e.plan()["id"])
+    assert {s["name"]: s["ssidEnable"] for s in ctl.ssids} == {"home": True, "off": False}

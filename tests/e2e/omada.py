@@ -205,7 +205,7 @@ class Controller:
         """What the wifi role sends for a password SSID."""
         net = next((n["id"] for n in self.networks().values() if n.get("vlan") == vlan), None) if vlan else None
         return {
-            "name": name, "band": 7, "enable": enable, "guestNetEnable": False, "security": 3, "broadcast": broadcast,
+            "name": name, "band": 7, "ssidEnable": enable, "guestNetEnable": False, "security": 3, "broadcast": broadcast,
             "vlanSetting": {"mode": 1, "customConfig": {"customMode": 0, "lanNetworkVlanIds": {net: [vlan]}}}
             if net else {"mode": 0},
             "pskSetting": {"securityKey": psk, "encryptionPsk": 3, "versionPsk": 4, "gikRekeyPskEnable": False},
@@ -222,11 +222,13 @@ class Controller:
         self.site("POST", self._ssids_path(), json=self._ssid_body(name, psk, vlan))
 
     def update_ssid(self, name, fields):
-        """Change `psk`, `vlan` or `broadcast` of a password SSID behind the service's back (the
-        rest is what the role sends)."""
+        """Change `psk`, `vlan`, `broadcast` or `enable` of a password SSID behind the service's back (the
+        rest is what the role sends; the update ignores `enable`, which has its own endpoint)."""
         current = self.ssids()[name]
         new = {k: current[k] for k in ("psk", "vlan", "enable", "broadcast")} | fields
         self.site("PATCH", f"{self._ssids_path()}/{current['id']}", json=self._ssid_body(name, **new))
+        if new["enable"] != current["enable"]:
+            self.openapi("PATCH", f"/wireless-network/ssids/{current['id']}/enable", json={"ssidEnable": new["enable"]})
 
     def delete_ssid(self, name):
         self.site("DELETE", f"{self._ssids_path()}/{self.ssids()[name]['id']}")

@@ -252,8 +252,9 @@ Assumptions about the real detail response (verified only by the e2e suite): `re
   with a plan warning), `ppsk_profile` (name of an inventory PPSK profile), `vlan` (VLAN **id** of an inventory VLAN),
   `enabled` (true), `broadcast_ssid` (true), `guest_network` (true with `ppsk_profile`, else false), `mac_based_vlan`
   (not implemented: no fixed VLAN, plan warning). `vlan` is applied also with `ppsk_profile`, as the role does;
-- `enabled: false` is **not applied**: controller 6.3 ignores `enable` and `ssidEnable` on create and update (probed in
-  e2e; the SSID stays enabled). It is not compared either, so there is no endless update; the plan warns;
+- `enabled` is honoured on create (`ssidEnable` in the body); an existing SSID is switched by its own request
+  (`PATCH /openapi/v1/{cid}/sites/{siteId}/wireless-network/ssids/{id}/enable`, as the web UI does), because the update
+  ignores the flag (and `enable` is ignored everywhere on 6.3 - the key is `ssidEnable`);
 - ignored, as in the role: `security`, `band` and `default_network` stay in the inventory but the role computes the
   values: security 4 for PPSK else 3, band 3 (2.4+5 GHz) for PPSK else 7 (2.4+5+6 GHz), pmfMode 3 / 2. The plan warns when
   the inventory says something else (a `band` other than what is written, a `security` other than `wpa2_wpa3_personal`
