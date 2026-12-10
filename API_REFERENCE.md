@@ -46,6 +46,15 @@ POST /{omadacId}/api/v2/logout
 Response: {"errorCode": 0, "msg": "Success."}
 ```
 
+### Login on 6.3 (web UI)
+
+The 6.3 web UI logs in **without** the `{omadacId}` prefix (the prefixed call above still works):
+```
+POST /api/v2/login                                    {"username": "admin", "password": "password"}
+GET  /api/v2/current/login-status?needToken=true      -> result.csrfToken
+POST /{omadacId}/api/v2/logout
+```
+
 ## First-run setup (fresh controller)
 
 Only used by the E2E tests. `GET /api/info` returns `errorCode: -1611` while starting and `configured: false` until
@@ -1088,4 +1097,137 @@ DELETE /api/v2/sites/{siteId}/setting/service/mdns/{ruleId}
   positions.
   The omada-api service does the same after its creates (a created rule has no id in the POST response: it re-lists
   the type and finds the rule by name), then re-lists again to check that the order took effect.
+
+## OpenAPI with the web session: paging
+
+Both OpenAPI bases (`/openapi/v1`, `/openapi/v2`) work with the web login session when the request carries
+`omada-request-source: web-local`. Paging differs from web v2: `page` / `pageSize` (1-1000) instead of
+`currentPage` / `currentPageSize`, as query parameters on GET and in the body of v2 POST reads. The result shape is
+the same: `{"totalRows", "currentPage", "currentSize", "data": []}`.
+
+Paths and response shapes below are *verified* on controller 6.3.0.111 unless marked *unverified*. The values in
+the examples are placeholders, not recorded data.
+
+## Switch Ports
+
+Observed on an "Easy Managed" / "Agile" (ES) series switch (`"es": true`). JetStream switches may differ.
+
+### Switch detail and ports (web v2)
+```
+GET /{omadacId}/api/v2/sites/{siteId}/switches/<switch-mac>
+GET /{omadacId}/api/v2/sites/{siteId}/switches/<switch-mac>/ports
+GET /{omadacId}/api/v2/sites/{siteId}/switches/<switch-mac>/ports/{port}
+```
+The switch detail has `devCap` (supported features), `ports[]` and `uplinkPort`. One port (shortened):
+```json
+{"port": 3, "standardPort": {"unit": 1, "slot": 0, "port": 3}, "switchMac": "AA-BB-CC-DD-EE-01", "name": "PC",
+ "disable": false, "operation": "switching",
+ "profileId": "<profile-id>", "profileOverrideEnable": true, "profileVlanOverrideEnable": true,
+ "nativeNetworkId": "<network-id>", "networkTagsSetting": 2, "networkMode": 1,
+ "tagNetworkIds": ["<network-id-2>"], "untagNetworkIds": ["<network-id>"], "tagIds": [],
+ "poe": 1, "supportPoe": true, "linkSpeed": 0, "duplex": 0, "igmpFastLeaveEnable": false, "eeeEnable": false,
+ "flowControlEnable": false, "bandWidthCtrlType": 0, "portIsolationEnable": false, "loopbackDetectEnable": false,
+ "spanningTreeEnable": false,
+ "portStatus": {"linkStatus": 1, "linkSpeed": 3, "duplex": 2, "poePower": 0.0}}
+```
+- `networkTagsSetting`: 0 allow all (trunk), 1 block all (access), 2 custom (`tagNetworkIds`).
+- `networkMode` (1 trunk, 0 access) is derived from it. `untagNetworkIds` is derived too, and the list endpoint
+  returns it empty for access ports.
+- `portSpeedCap` comes back in a random order on every read.
+- `tagIds` are port labels, not VLANs.
+
+OpenAPI `GET /openapi/v1/{omadacId}/sites/{siteId}/switches/<switch-mac>` refuses an ES switch with
+`errorCode -39742`, and `POST .../switches/ports/select` returns `[]` for it.
+
+### Update a port
+```
+PATCH /openapi/v1/{omadacId}/sites/{siteId}/switches/<switch-mac>/ports/{port}
+```
+```json
+{"name": "PC", "profileId": "<profile-id>", "profileOverrideEnable": true, "profileVlanOverrideEnable": true,
+ "operation": "switching", "nativeNetworkId": "<network-id>", "networkTagsSetting": 1, "tagIds": [],
+ "linkSpeed": 0, "duplex": 0, "igmpFastLeaveEnable": false, "poe": 1, "flowControlEnable": false,
+ "eeeEnable": false, "bandWidthCtrlType": 0, "portIsolationEnable": false, "loopbackDetectEnable": false,
+ "spanningTreeEnable": false}
+```
+Custom trunk: `"networkTagsSetting": 2, "tagNetworkIds": ["<network-id-2>"]`. PoE off: `"poe": 0`.
+
+**Always send the full body.** A partial PATCH is destructive: `{"name", "profileId"}` alone renamed the port but
+also reset `profileOverrideEnable` to `false` and dropped `topoNotifyEnable` (missing booleans count as `false`).
+All keys above exist under the same name at the top level of the port detail (`portStatus.linkSpeed` / `duplex`
+are the negotiated link, not the setting). So: read the detail, overlay the change, PATCH.
+
+### LLDP neighbours
+```
+GET /openapi/v1/{omadacId}/sites/{siteId}/switches/<switch-mac>/lldp-neighbors?page=1&pageSize=100
+data: [{"portId": 2, "standardPortIndex": {}, "systemName": "<neighbour>", "neighborPortId": "<id>",
+        "capabilities": "<text>", "deviceId": "<id>"}]
+```
+
+## LAN (port) profiles
+
+```
+GET /openapi/v1/{omadacId}/sites/{siteId}/lan-profiles?page=1&pageSize=100
+GET /openapi/v2/{omadacId}/sites/{siteId}/lan-profiles?page=1&pageSize=100
+```
+```json
+{"id": "<profile-id>", "name": "All", "flag": 0, "prohibitModify": false, "poe": 2, "networkTagsSetting": 0,
+ "nativeNetworkId": "<network-id>", "tagNetworkIds": [], "untagNetworkIds": []}
+```
+`poe`: 0 off, 1 on, 2 don't modify. `flag`: 0 built-in. *Unverified* (static): the meaning of the `poe` values,
+`flag` 1 (created per network) and 2 (user).
+*Unverified* (from the UI bundle): writes use `POST /openapi/v2/.../lan-profiles` and `PATCH` / `DELETE .../{id}`.
+
+## Clients
+
+### List all clients (a read, although it is a POST)
+```
+POST /openapi/v2/{omadacId}/sites/{siteId}/clients
+{"page": 1, "pageSize": 100, "scope": 0}
+```
+`scope`: 0 all, 1 online (default), 2 offline, 3 blocked. Optional `"filters": {"deviceMac": ["<switch-mac>"]}`.
+Wired client (shortened):
+```json
+{"mac": "AA-BB-CC-DD-EE-10", "name": "<name>", "hostName": "<hostname>", "ip": "192.0.2.10", "vendor": "<vendor>",
+ "wireless": false, "active": true, "lastSeen": 0, "uptime": 0, "vid": 20, "networkName": "IoT",
+ "switchMac": "AA-BB-CC-DD-EE-01", "switchName": "<switch>", "port": 3, "standardPort": "3"}
+```
+Wireless clients have `apMac`, `apName`, `ssid`, `rssi`, `channel`, `radioId` instead of the switch fields. Clients
+cabled to a gateway port have no location at all. Several clients can share one switch port.
+
+`GET /openapi/v1/.../clients` and web v2 `GET .../clients` return online clients only; web v2 `insight/clients`
+has no switch or port fields.
+
+## Devices
+
+### Adopted and pending devices
+```
+GET /openapi/v1/{omadacId}/sites/{siteId}/devices?page=1&pageSize=100
+GET /openapi/v1/{omadacId}/sites/{siteId}/grid/devices/pending?page=1&pageSize=100
+GET /{omadacId}/api/v2/grid/devices/adopted?currentPage=1&currentPageSize=100     (all sites)
+```
+```json
+{"mac": "AA-BB-CC-DD-EE-01", "name": "<name>", "type": "switch", "model": "<model>", "modelVersion": "1.0",
+ "ip": "192.0.2.2", "status": 1, "detailStatus": 14, "firmwareVersion": "<version>", "sn": "<serial>",
+ "uptime": "1day 2h", "lastSeen": 0}
+```
+*Unverified* (static): OpenAPI `status`: 0 disconnected, 1 connected, 2 pending, 3 heartbeat missed, 4 isolated (web v2 calls this
+`statusCategory`). The list has no uplink fields.
+
+### Uplinks (a read)
+```
+POST /openapi/v1/{omadacId}/sites/{siteId}/devices/uplink-info
+{"deviceMacs": ["AA-BB-CC-DD-EE-01"]}
+
+result: [{"deviceMac": "AA-BB-CC-DD-EE-01", "uplinkDeviceMac": "AA-BB-CC-DD-EE-02",
+          "uplinkDeviceName": "<gateway>", "uplinkDevicePort": "<port-name>", "linkSpeed": 3, "duplex": 2}]
+```
+`uplinkDevicePort` is a port name string. The gateway's own entry has only `deviceMac`.
+
+### Topology
+```
+GET /{omadacId}/api/v2/sites/{siteId}/topology
+```
+`result.topologyArray`: tree rooted at the gateway (`wanPorts`, `lanPorts`, `successors`); a device's
+`wireUpLink.upLinkPort` names the parent's port.
 
