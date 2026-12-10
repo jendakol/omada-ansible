@@ -13,6 +13,7 @@ class Controller:
     GROUPS = "/setting/profiles/groups"
     ACLS = "/setting/firewall/acls"
     MDNS = "/setting/service/mdns"
+    PPSK = "/setting/profiles/ppsk"
     ACL_TYPES = {"gateway": 0, "switch": 1, "eap": 2}
     # never returned by GET, required on every write (PUT replaces the rule)
     ACL_WRITE_ONLY = {"biDirectional": False, "ipSec": 0, "customAclOsws": [], "customAclStacks": []}
@@ -149,6 +150,34 @@ class Controller:
 
     def delete_network(self, name):
         self.site("DELETE", f"/setting/lan/networks/{self.networks()[name]['id']}")
+
+    def ppsk_profiles(self):
+        """PPSK profiles by name; the list has no entries, so each is read in detail (`entries`: name, psk and VLAN
+        number, VLAN only when set; sorted by name)."""
+        out = {}
+        for p in self.site("GET", self.PPSK + "?type=0") or []:
+            detail = self.site("GET", f"{self.PPSK}/{p['id']}")
+            entries = [{"name": e["name"], "psk": e["psk"], **({"vlan": e["vlan"]} if e.get("vlan") else {})}
+                       for e in detail.get("ppsk") or []]
+            out[p["profileName"]] = {"id": p["id"], "profileName": p["profileName"],
+                                     "entries": sorted(entries, key=lambda e: e["name"])}
+        return out
+
+    @staticmethod
+    def _ppsk_body(name, entries, **extra):
+        return {"profileName": name, "type": 0, "ppsk": [{"mac": "", **e} for e in entries], **extra}
+
+    def create_ppsk_profile(self, name, entries):
+        """A profile created behind the service's back; entries are {name, psk, vlan?} with a VLAN number."""
+        self.site("POST", self.PPSK, json=self._ppsk_body(name, entries))
+
+    def update_ppsk_profile(self, name, entries):
+        """Replace the entries of a profile behind the service's back."""
+        self.site("POST", f"{self.PPSK}/{self.ppsk_profiles()[name]['id']}",
+                  json=self._ppsk_body(name, entries, resource=0))
+
+    def delete_ppsk_profile(self, name):
+        self.site("DELETE", f"{self.PPSK}/{self.ppsk_profiles()[name]['id']}")
 
     def mdns_rules(self):
         result = self.site("GET", self.MDNS + "?currentPage=1&currentPageSize=50")

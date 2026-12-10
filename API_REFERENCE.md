@@ -294,8 +294,10 @@ The passwords come only from the detail, in clear text:
 ```
 GET /api/v2/sites/{siteId}/setting/profiles/ppsk/{profileId}
 
-Response (excerpt): {"result": {"profileName": "Home-PPSK", "ppsk": [{"name": "k1", "psk": "<clear text>", ...}]}}
+Response (excerpt): {"result": {"profileName": "Home-PPSK", "ppsk": [{"name": "k1", "psk": "<clear text>", "vlan": 10, ...}]}}
 ```
+The `ppsk_profiles` role and omada-api read this detail for every profile of the inventory and compare entry name,
+`psk` and `vlan` (no VLAN = missing or 0, an assumption confirmed only by the e2e suite) before writing.
 
 ### Create PPSK Profile
 ```

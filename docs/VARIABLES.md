@@ -118,6 +118,8 @@ ppsk_profiles:
         psk: "GuestPass123!"
         vlan: "30"
 ```
+`vlan` is a VLAN name or number (omitted = no VLAN). A profile is rewritten only when an entry (name, password or
+VLAN) differs from the controller.
 
 #### WiFi with PPSK
 ```yaml

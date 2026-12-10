@@ -27,7 +27,7 @@ including:
 [`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
 `omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
 change against the live controller and applies it in about a second, committing the edited YAML to git.
-Currently covers VLANs (networks), mDNS forwarding, port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
+Currently covers VLANs (networks), PPSK profiles (passwords write-only, plans show only a fingerprint), mDNS forwarding, port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
 
 ### What is missing
 
@@ -394,6 +394,15 @@ Creates and manages VLAN/network profiles.
 - Automatic CIDR to netmask conversion
 - DHCP configuration per VLAN
 - Supports multiple VLANs
+
+#### ppsk_profiles
+
+Manages PPSK profiles (a password per entry, each assigning a VLAN).
+
+- `vlan` of an entry is a VLAN name or number; `mac` is always sent empty
+- A profile is written only when it differs: the profile list has no entries, so each existing profile is read in
+  detail (the controller returns the passwords in clear text there) and entry name, password and VLAN are compared
+- Auto-cleanup removes profiles missing from the config (after the SSIDs that use them, see `AUTO_CLEANUP.md`)
 
 #### wifi
 

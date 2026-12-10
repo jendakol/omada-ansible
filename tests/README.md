@@ -64,6 +64,14 @@ sync. The `vlans` scenarios create, update (subnet; no param-check, the controll
 touched); parity also covers the `vlans` role. The branch of a site with a gateway (`deviceMac` in the update
 payload) is not testable here.
 
+The PPSK profile of the test inventory (`wireless_ppsk.yml`, copied into the e2e repo) is created by the
+`ppsk_profiles` role together with the networks (`--tags vlans,ppsk`) and is the baseline of the `ppsk_profiles`
+resource (lifecycle scenarios as for the other lists; the entries are read back in detail by `omada.py`).
+`test_ppsk_passwords_are_compared_but_never_shown` changes only a password behind the service and checks that the
+plan shows an update without the password. Parity creates a profile whose entries name a VLAN of the same apply,
+requires the role to report `changed=0` for it (the role's compare against the real detail response), and lets
+Ansible restore a drifted password.
+
 The mDNS rule of the test inventory (`services_multicast.yml`, copied into the e2e repo) is created by the baseline
 sync (the controller accepts mDNS rules on the gateway-less test site). `test_mdns_forwarding_singleton` (not in
 `e2e/resources.py`, whose entries are lists) checks the resolved network ids, an update, drift repair, that
@@ -193,8 +201,9 @@ The per-test phases only assert that controller state did not change. For a stri
 by name; logs go to `/tmp/omada-idempotence.*` (may contain request data). The site is cleaned up afterwards
 (`--keep-site` to keep it).
 
-Known exceptions (the controller never returns secrets, so changes cannot be detected without rewriting):
-`wifi: Update SSID` and `ppsk_profiles: Update PPSK profile` report `changed` on every run.
+Known exception (the controller never returns the SSID password, so a change cannot be detected without
+rewriting): `wifi: Update SSID` reports `changed` on every run. `ppsk_profiles` compares the profile detail
+(entry name, password, VLAN; the detail GET returns the passwords in clear text) and writes only on a difference.
 
 ### Independence
 

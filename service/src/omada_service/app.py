@@ -24,6 +24,7 @@ from omada_core.dhcp import DEVICES_KEY as DEV
 from omada_core.firewall import KEY as FW
 from omada_core.ip_groups import IP_KEY as IPG, PORT_KEY as IPPG
 from omada_core.port_forward import INVENTORY_KEY as PF
+from omada_core.ppsk_profiles import KEY as PPSK
 from omada_core.vlans import VLANS_KEY as VLANS
 from omada_core.secrets import mask
 
@@ -31,10 +32,10 @@ from . import __version__
 from . import config as cfg
 from . import schemas as sch
 from .ops import (POSITION, SINGLETONS, AclType, DeviceFields, FirewallRuleFields, IpEntry, IpGroupFields,
-                  IpPortGroupFields, Ops, PortForwardFields, ScopeError, SingletonApi, VlanFields, current_token)
+                  IpPortGroupFields, Ops, PortForwardFields, PpskEntry, PpskProfileFields, ScopeError, SingletonApi, VlanFields, current_token)
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
-Workflow: change VLANs (set_vlan / delete_vlan), port forwards (set_port_forward / delete_port_forward), devices and their DHCP
+Workflow: change VLANs (set_vlan / delete_vlan), PPSK profiles (set_ppsk_profile / delete_ppsk_profile), port forwards (set_port_forward / delete_port_forward), devices and their DHCP
 reservations (set_device / delete_device), IP groups (set_ip_group / delete_ip_group), IP-Port groups
 (set_ip_port_group / delete_ip_port_group) or firewall ACL rules (set_firewall_rule / move_firewall_rule /
 delete_firewall_rule); this only edits YAML,
@@ -193,6 +194,30 @@ def build_mcp(ops: Ops, singletons: list[SingletonApi] = ()) -> MCPServer:  # ty
         """Remove a VLAN from the inventory (YAML only; apply deletes it on the controller when cleanup is on).
         Refused while a device or a firewall rule refers to it."""
         return await run(ops.delete, "delete_vlan", VLANS, name)
+
+    @mcp.tool()
+    async def list_ppsk_profiles() -> list[dict[str, Any]]:
+        """List PPSK profiles as defined in the inventory (YAML); passwords are masked."""
+        return await run(ops.list_items, "list_ppsk_profiles", PPSK)
+
+    @mcp.tool()
+    async def set_ppsk_profile(name: str, entries: list[PpskEntry] | None = None,
+                               remove: list[str] | None = None) -> dict[str, Any]:
+        """Create or update a PPSK profile in the inventory (YAML only, nothing is applied).
+
+        `entries` (name, psk, vlan) is replaced as a whole; entries are matched by name, and an entry of an existing
+        name without psk keeps its stored password (passwords are write-only: never returned, shown only as a masked
+        fingerprint in plans). vlan is a VLAN name or number of the inventory; omitted = the SSID's default VLAN.
+        Apply deletes profiles missing from the inventory when omada_auto_cleanup is on, after the SSIDs.
+        """
+        fields = _fields(PpskProfileFields, remove, entries=entries)
+        return await run(ops.upsert, "set_ppsk_profile", PPSK, name, fields)
+
+    @mcp.tool()
+    async def delete_ppsk_profile(name: str) -> dict[str, Any]:
+        """Remove a PPSK profile from the inventory (YAML only; apply deletes it on the controller when cleanup is
+        on)."""
+        return await run(ops.delete, "delete_ppsk_profile", PPSK, name)
 
     @mcp.tool()
     async def list_devices() -> list[dict[str, Any]]:
@@ -623,6 +648,32 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
                              "refers to it.", 404, 422))
     def delete_vlan(name: str) -> dict[str, Any]:
         return ops.delete("delete_vlan", VLANS, name)
+
+    @api.get("/ppsk-profiles", response_model=list[sch.PpskProfile],
+             **op("read", "PPSK profiles as defined in the inventory (passwords are never returned)."))
+    def list_ppsk_profiles() -> list[dict[str, Any]]:
+        return ops.list_items("list_ppsk_profiles", PPSK)
+
+    @api.get("/ppsk-profiles/{name:path}", response_model=sch.PpskProfile,
+             **op("read", "One PPSK profile from the inventory.", 404))
+    def get_ppsk_profile(name: str) -> dict[str, Any]:
+        for p in ops.list_items("get_ppsk_profile", PPSK):
+            if p.get("name") == name:
+                return p
+        raise HTTPException(404, "PPSK profile not found")
+
+    @api.patch("/ppsk-profiles/{name:path}", response_model=sch.PpskProfileEdit,
+               **op("edit", "Create or patch a PPSK profile in the inventory (nothing is applied). `entries` is "
+                            "replaced as a whole and matched by name: an entry without `psk` keeps its stored "
+                            "password (write-only). `vlan` is a VLAN name or number of the inventory.", 422))
+    def set_ppsk_profile(name: str, fields: PpskProfileFields) -> dict[str, Any]:
+        return ops.upsert("set_ppsk_profile", PPSK, name, fields)
+
+    @api.delete("/ppsk-profiles/{name:path}", response_model=sch.PpskProfileEdit,
+                **op("edit", "Remove a PPSK profile from the inventory; apply deletes it on the controller when "
+                             "cleanup is on, after the SSIDs.", 404, 422))
+    def delete_ppsk_profile(name: str) -> dict[str, Any]:
+        return ops.delete("delete_ppsk_profile", PPSK, name)
 
     @api.get("/devices", response_model=list[sch.Device],
              **op("read", "Devices of the inventory registry. Devices with ip + network get a DHCP reservation."))

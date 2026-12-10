@@ -1,5 +1,5 @@
 """Service and Ansible roles must agree on the same inventory. Steps around two ansible-playbook runs:
-seed  - create a VLAN, the mDNS rule's client networks, port forwards, a DHCP reservation, IP groups and firewall rules (and reorder them) through the service;
+seed  - create a VLAN, a PPSK profile, the mDNS rule's client networks, port forwards, a DHCP reservation, IP groups and firewall rules (and reorder them) through the service;
         Ansible must then report changed=0
 drift - change the mDNS rule, delete a rule, the reservation, an IP-Port group and an ACL, change an ACL and the ACL order behind both;
         Ansible must then repair them
@@ -17,6 +17,9 @@ if step == "seed":
     api.ok("PATCH", "/vlans/parity-lab", {"id": 45, "subnet": "192.168.45.0/24", "dhcp_range_start": "192.168.45.10",
                                           "dns_servers": ["192.0.2.53", "192.0.2.54"], "lease_time": 240})
     api.ok("PATCH", "/multicast-forwarding", {"client_networks": ["Test-Trusted", "parity-lab"]})  # a VLAN of this apply
+    api.ok("PATCH", "/ppsk-profiles/parity-ppsk", {"entries": [  # VLANs by name (one of this apply) and by number
+        {"name": "p1", "psk": "parity-pass-one", "vlan": "parity-lab"},
+        {"name": "p2", "psk": "parity-pass-two", "vlan": "Test-IoT"}, {"name": "p3", "psk": "parity-pass-three"}]})
     api.ok("PATCH", "/port-forwards/parity-dev",
            {"external_port": "8082", "forward_port": "22", "forward_device": "test-device-2"})
     api.ok("PATCH", "/port-forwards/parity-udp",
@@ -41,7 +44,8 @@ if step == "seed":
         "position": "after:Test-Allow-Rule", "action": "allow", "source_vlans": [20],
         "direction": {"lan_to_lan": False, "lan_to_wan": True}})
     api.ok("POST", "/firewall-rules/gateway/Test-Gateway-LAN-WAN-IP-Port-Group/move", {"position": "first"})
-    api.apply(("create", "parity-lab"), ("update", "mDNS forward"), ("create", "parity-dev"), ("create", "parity-udp"), ("create", "parity-host"),
+    api.apply(("create", "parity-lab"), ("update", "mDNS forward"), ("create", "parity-ppsk"),
+              ("create", "parity-dev"), ("create", "parity-udp"), ("create", "parity-host"),
               ("create", "parity-group"), ("create", "parity-group"), ("create", "eap/parity-eap"),
               ("create", "switch/parity-switch"), ("create", "gateway/parity-wan"), ("reorder", "switch"),
               ("reorder", "gateway"))
@@ -50,6 +54,9 @@ elif step == "drift":
     ctl.update_network("parity-lab", {"igmpSnoopEnable": False})
     osg = ctl.mdns_rules()["mDNS forward"]["osg"]
     ctl.update_mdns("mDNS forward", {"osg": {**osg, "clientNetworks": osg["clientNetworks"][:1]}})
+    ctl.update_ppsk_profile("parity-ppsk", [{"name": "p1", "psk": "parity-drifted", "vlan": 45},
+                                            {"name": "p2", "psk": "parity-pass-two", "vlan": 20},
+                                            {"name": "p3", "psk": "parity-pass-three"}])
     ctl.delete_port_forward("parity-udp")
     ctl.delete_reservation(PARITY_MAC)
     ctl.delete_acl("eap", "parity-eap")  # before its IP-Port group: the controller refuses a used group
@@ -60,6 +67,7 @@ elif step == "check":
     assert ctl.networks()["parity-lab"]["igmpSnoopEnable"] is True, "Ansible did not repair the network"
     clients = ctl.mdns_rules()["mDNS forward"]["osg"]["clientNetworks"]
     assert clients == [ctl.networks()[n]["id"] for n in ("Test-Trusted", "parity-lab")], "Ansible did not repair mDNS"
+    assert ctl.ppsk_profiles()["parity-ppsk"]["entries"][0]["psk"] == "parity-pass-one", "Ansible did not repair PPSK"
     assert "parity-udp" in ctl.port_forwards(),"Ansible did not recreate the rule"
     assert ctl.reservations()[PARITY_MAC]["clientName"] == "parity-client", "Ansible did not recreate the reservation"
     assert ctl.groups(1)["parity-group"]["portList"] == ["8000-8010", "53"], "Ansible did not recreate the group"

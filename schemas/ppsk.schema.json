@@ -37,15 +37,15 @@
                 },
                 "vlan": {
                   "oneOf": [
-                    {"type": "string", "pattern": "^[0-9]+$"},
+                    {"type": "string", "minLength": 1},
                     {"type": "integer", "minimum": 1, "maximum": 4094}
                   ],
-                  "description": "VLAN ID to assign devices using this password (optional)"
+                  "description": "VLAN name or number (as text or integer) to assign devices using this password (optional)"
                 },
                 "mac": {
                   "type": "string",
                   "pattern": "^([0-9a-fA-F]{2}:){5}[0-9a-fA-F]{2}$|^$",
-                  "description": "MAC address restriction (optional, usually empty)"
+                  "description": "Not applied: the role and the omada-api service always send an empty MAC"
                 }
               }
             }

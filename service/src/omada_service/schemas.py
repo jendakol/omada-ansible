@@ -47,6 +47,20 @@ class Vlan(BaseModel):
     lease_time: int | None = None
 
 
+class PpskEntry(BaseModel):
+    """An entry of a PPSK profile; its password is write-only and never returned."""
+
+    name: str
+    vlan: int | str | None = Field(None, description="VLAN name or number; missing = the SSID's default VLAN")
+
+
+class PpskProfile(BaseModel):
+    """A PPSK profile as stored in the inventory YAML (passwords are not shown)."""
+
+    name: str
+    entries: list[PpskEntry] | None = None
+
+
 class Multicast(BaseModel):
     """mDNS forwarding as stored in the inventory YAML (one gateway rule on the controller)."""
 
@@ -143,6 +157,10 @@ class VlanEdit(EditResult):
     item: Vlan | None = Field(None, description="The VLAN after the edit (created/updated)")
 
 
+class PpskProfileEdit(EditResult):
+    item: PpskProfile | None = Field(None, description="The profile after the edit (created/updated)")
+
+
 class PortForwardEdit(EditResult):
     item: PortForward | None = Field(None, description="The rule after the edit (created/updated)")
 
@@ -187,11 +205,11 @@ class FieldChange(BaseModel):
 
 class Change(BaseModel):
     action: Literal["create", "update", "delete", "reorder"]
-    resource: str = Field(description="Resource type, e.g. vlans | dhcp | ip_groups | ip_port_groups | "
+    resource: str = Field(description="Resource type, e.g. vlans | dhcp | ppsk_profiles | ip_groups | ip_port_groups | "
                                       "firewall_acl_rules | port_forward")
     name: str = Field(description="Object name; firewall rules: <acl_type>/<name>; reorder: the acl_type")
     id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp, the groupId "
-                                              "for IP groups, the network id for vlans)")
+                                              "for IP groups, the network or PPSK profile id)")
     fields: dict[str, FieldChange] | None = Field(None, description="Changed fields (update); reorder: `order`, the "
                                                                     "rule names of the type before and after")
     payload: dict[str, Any] | None = Field(None, description="Controller API body (create/update; ids of "

@@ -257,3 +257,22 @@ def test_mdns_forwarding_singleton(api, ctl):
     api.ok("PATCH", "/multicast-forwarding", {"service_networks": ["Test-IoT"], "client_networks": ["Test-Trusted"]})
     api.apply(("update", "mDNS forward"))  # back to the baseline: applied edits are committed
     assert clients() == [ids["Test-Trusted"]]
+
+
+def test_ppsk_passwords_are_compared_but_never_shown(api, ctl):
+    entry = {"name": "a", "psk": "e2e-secret-one", "vlan": "Test-IoT"}
+    api.ok("PATCH", "/ppsk-profiles/e2e-ppsk", {"entries": [entry]})
+    api.apply(("create", "e2e-ppsk"))
+    assert ctl.ppsk_profiles()["e2e-ppsk"]["entries"] == [{"name": "a", "psk": "e2e-secret-one", "vlan": 20}]
+    assert api.plan()["changes"] == []
+
+    ctl.update_ppsk_profile("e2e-ppsk", [{"name": "a", "psk": "e2e-secret-two", "vlan": 20}])  # only the password
+    plan = api.plan()
+    assert api.changes(plan) == [("update", "e2e-ppsk")]
+    assert "e2e-secret" not in json.dumps(plan) and "e2e-secret" not in json.dumps(api.ok("GET", "/ppsk-profiles"))
+    api.ok("POST", "/apply", {"plan_id": plan["id"]})
+    assert ctl.ppsk_profiles()["e2e-ppsk"]["entries"][0]["psk"] == "e2e-secret-one"
+
+    status, body = api.request("PATCH", "/ppsk-profiles/e2e-bad", {"entries": [{"name": "a", "psk": "x-fake-psk",
+                                                                               "vlan": "no-such-vlan"}]})
+    assert status == 422 and "x-fake-psk" not in json.dumps(body)

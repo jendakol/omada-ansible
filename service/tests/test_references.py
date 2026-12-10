@@ -73,6 +73,7 @@ def test_refs_of_registered_collections():
     groups = ("ip_groups", "ip_port_groups")
     assert refs == {("port_forward_rules", "forward_device", ("devices",)), ("ip_groups", "devices", ("devices",)),
                     ("ip_port_groups", "devices", ("devices",)), ("devices", "network", ("vlans",)),
+                    ("ppsk_profiles", "entries.vlan", ("vlans",)),
                     ("firewall_acl_rules", "source_ip_groups", groups),
                     ("firewall_acl_rules", "destination_ip_groups", groups),
                     ("firewall_acl_rules", "source_vlans", ("vlans",)),

@@ -8,6 +8,7 @@ from omada_core import firewall as fw
 from omada_core import ip_groups as ipg
 from omada_core import multicast as mc
 from omada_core import port_forward as pf
+from omada_core import ppsk_profiles as ppsk
 from omada_core import vlans
 from omada_core.client import OmadaError
 
@@ -119,8 +120,15 @@ def live_acl(name, acl_type, index, acl_id=None, **fields):
     return stored_acl({**body, **fields}, acl_id or f"acl-{acl_type}-{name}", index)
 
 
+def live_ppsk(name, entries, pid=None, ssids=()):
+    """A PPSK profile as the detail GET returns it; `entries` are (name, psk, vlan or None) -> mac '' as sent."""
+    return {"id": pid or f"ppsk-{name}", "profileName": name, "type": 0, "resource": 0, "ssid": list(ssids),
+            "ppsk": [{"name": n, "psk": p, "mac": "", **({"vlan": v} if v else {})} for n, p, v in entries]}
+
+
 class FakeController:
-    def __init__(self, rules=None, reservations=None, networks=NETWORKS, groups=None, acls=None, mdns=None):
+    def __init__(self, rules=None, reservations=None, networks=NETWORKS, groups=None, acls=None, mdns=None,
+                 ppsk_profiles=None):
         self.rules = [copy.deepcopy(r) for r in rules or []]
         self.mdns = [copy.deepcopy(r) for r in mdns or []]
         self.mdns_unsupported = False  # the mDNS endpoint answers 404
@@ -133,6 +141,8 @@ class FakeController:
         self.reservations = [copy.deepcopy(r) for r in reservations or []]
         self.networks = copy.deepcopy(networks)
         self.fail = set()  # (method, MAC) of DHCP writes that fail
+        self.ppsk = [copy.deepcopy(p) for p in ppsk_profiles or []]
+        self.fail_ppsk = set()  # (method, profile name) of PPSK writes that fail
         self.openapi_calls = []  # (method, path, json) of OpenAPI requests
         self.reject_vlans = set()  # VLAN ids that param-check refuses
         self.fail_networks = set()  # (method, VLAN id) of network writes that fail (POST, PUT, DELETE)
@@ -169,6 +179,8 @@ class FakeController:
             return copy.deepcopy(WAN_RESULT)
         if path.startswith(vlans.PATH + "/"):
             return self._network_delete(method, path)
+        if path.startswith(ppsk.PATH):
+            return self._ppsk(method, path, json, params)
         if path.startswith(mc.PATH):
             return self._mdns(method, path, json)
         if path.startswith(dhcp.PATH):
@@ -188,6 +200,33 @@ class FakeController:
             self.fail_after.discard((method, rule))
             raise OmadaError(f"{method} {pf.PATH}: timeout", None, None)
         return result
+
+    def _ppsk(self, method, path, json, params):
+        """PPSK profiles: the list has no entries; the detail has them with clear-text passwords."""
+        pid = path[len(ppsk.PATH):].lstrip("/")
+        if method == "GET" and not pid:
+            assert params == {"type": 0}, params
+            return [{k: v for k, v in p.items() if k != "ppsk"} for p in copy.deepcopy(self.ppsk)]
+        if method == "GET":
+            return copy.deepcopy(next(p for p in self.ppsk if p["id"] == pid))
+        if method == "POST" and not pid:
+            if (method, json["profileName"]) in self.fail_ppsk:
+                raise OmadaError(f"{method} {ppsk.PATH}: boom", 200, -1)
+            assert "resource" not in json and json["type"] == 0
+            self.ppsk.append({**copy.deepcopy(json), "id": f"ppsk-new-{next(self._ids)}", "resource": 0, "ssid": []})
+            return {"id": self.ppsk[-1]["id"]}
+        idx = next(i for i, p in enumerate(self.ppsk) if p["id"] == pid)
+        name = self.ppsk[idx]["profileName"]
+        if (method, name) in self.fail_ppsk:
+            raise OmadaError(f"{method} {ppsk.PATH}: boom", 200, -1)
+        if method == "DELETE":
+            if self.ppsk[idx]["ssid"]:
+                raise OmadaError(f"DELETE {ppsk.PATH}: the profile is used by an SSID", 200, -1)
+            del self.ppsk[idx]
+            return None
+        assert method == "POST" and json["resource"] == 0
+        self.ppsk[idx] = {**copy.deepcopy(json), "id": pid, "ssid": self.ppsk[idx]["ssid"]}
+        return None
 
     def openapi_request(self, method, path, json=None, params=None):
         """The network endpoints of the OpenAPI base: param-check, confirm (create), {id}/confirm (update)."""

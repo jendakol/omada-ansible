@@ -92,6 +92,25 @@ class VlanFields(BaseModel):
     lease_time: StrictInt | None = Field(None, description="DHCP lease time in minutes, at least 60; default 120")
 
 
+class PpskEntry(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    name: str = Field(description="Entry name, unique within the profile")
+    psk: str | None = Field(None, json_schema_extra=sch.WRITE_ONLY,
+                            description="Password; write-only. Omitted for an entry of the same name that "
+                                        "exists: the stored password is kept")
+    vlan: StrictInt | str | None = Field(None, description="VLAN name or number (an inventory VLAN); omitted = "
+                                                           "the SSID's default VLAN")
+
+
+class PpskProfileFields(BaseModel):
+    """Inventory fields of a PPSK profile; omitted = unchanged, null = remove the key."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    entries: list[PpskEntry] | None = Field(None, description="Replaced as a whole; entries are matched by name")
+
+
 class MulticastFields(BaseModel):
     """Inventory fields of the mDNS forwarding; omitted = unchanged, null = remove the key. Lists are replaced
     as a whole."""

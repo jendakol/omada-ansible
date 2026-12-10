@@ -102,8 +102,8 @@ fi
 
 echo "== Prepare controller, site Test-Automation, inventory"
 py prepare.py prepare
-# the networks of the test inventory; the service then finds them in sync
-play "$WORK/vlans.log" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags vlans \
+# the networks and PPSK profiles of the test inventory; the service then finds them in sync
+play "$WORK/vlans.log" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags vlans,ppsk \
     || { fail_log "$WORK/vlans.log"; exit 1; }
 
 docker run -d --name "$SERVICE" --network "$NET" --user "$UIDGID" "${SERVICE_ARGS[@]}" \
@@ -112,8 +112,8 @@ docker run -d --name "$SERVICE" --network "$NET" --user "$UIDGID" "${SERVICE_ARG
 echo "== Service tests"
 py -m pytest -q -p no:cacheprovider
 
-echo "== Parity with Ansible (vlans, port_forward, dhcp, ip_groups, firewall, multicast)"
-site() { play "$1" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags vlans,port_forward,dhcp,ip_groups,firewall,multicast || { fail_log "$1"; return 1; }; }
+echo "== Parity with Ansible (vlans, ppsk, port_forward, dhcp, ip_groups, firewall, multicast)"
+site() { play "$1" ../playbooks/site.yml -i "$WORK/repo/inventory/hosts.yml" --tags vlans,ppsk,port_forward,dhcp,ip_groups,firewall,multicast || { fail_log "$1"; return 1; }; }
 py parity.py seed
 site "$WORK/parity1.log"
 recap "$WORK/parity1.log"

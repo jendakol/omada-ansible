@@ -14,7 +14,7 @@ The YAML inventory in git remains the **source of truth**. The API edits the YAM
 formatting), and `apply` pushes it to the controller and commits the edited files. Direct controller edits would be
 wiped by `omada_auto_cleanup` anyway.
 
-Covered resources: **VLANs / networks**, **DHCP reservations** (from the device registry), **IP / IP-Port groups**,
+Covered resources: **VLANs / networks**, **PPSK profiles**, **DHCP reservations** (from the device registry), **IP / IP-Port groups**,
 **firewall ACL rules** (gateway, switch, EAP; including their order), **mDNS forwarding** and **port forwarding**.
 Other resources still go through the Ansible roles.
 
@@ -113,6 +113,10 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/vlans/{name}` | read | |
 | PATCH | `/api/v1/vlans/{name}` | edit | create (needs `id`, `subnet`) or patch; `null` removes a key |
 | DELETE | `/api/v1/vlans/{name}` | edit | refused while a device or a firewall rule refers to it |
+| GET | `/api/v1/ppsk-profiles` | read | PPSK profiles from YAML (passwords never returned) |
+| GET | `/api/v1/ppsk-profiles/{name}` | read | |
+| PATCH | `/api/v1/ppsk-profiles/{name}` | edit | create or patch; `entries` is replaced as a whole, an entry without `psk` keeps its password |
+| DELETE | `/api/v1/ppsk-profiles/{name}` | edit | |
 | GET | `/api/v1/devices` | read | device registry from YAML |
 | GET | `/api/v1/devices/{name}` | read | |
 | PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
@@ -174,7 +178,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ## MCP
 
-Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
+Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_ppsk_profiles`, `set_ppsk_profile`, `delete_ppsk_profile`, `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
 `delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
 `delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
 `get_multicast_forwarding`, `set_multicast_forwarding` (`replace=true` = PUT), `reset_multicast_forwarding`,
@@ -209,6 +213,32 @@ claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Author
 
 Untested without a gateway device: the update branch that sends `deviceMac` / `gateway` (only a site with a gateway
 has it).
+
+## PPSK profiles
+
+`ppsk_profiles` (`wireless_ppsk.yml`) maps the inventory like the `ppsk_profiles` role (`ensure_ppsk_profile.yml`):
+
+- fields: `name` and `entries` (`name`, `psk`, `vlan`). `vlan` is a VLAN name or number (an inventory VLAN; the
+  controller stores the number); omitted = the SSID's default VLAN. `mac` is always sent empty (a `mac` in the
+  inventory only gives a plan warning), the profile type is 0. Entry names are unique within a profile;
+- identity: the profile name. Create is `POST setting/profiles/ppsk`, update is `POST setting/profiles/ppsk/{id}`
+  (with `resource: 0`), delete is `DELETE`. Without the `ppsk_profiles` key the controller's profiles are left alone;
+- compared: the list has no entries, so every profile of the inventory is read in detail
+  (`GET setting/profiles/ppsk/{id}`), which returns the passwords in **clear text**. Entry name, password and VLAN
+  number are compared (entry order and `mac` are not); a profile is rewritten only on a difference. Plans and
+  responses show the entries with `psk: ***<fingerprint>` (secrets.mask), so a changed password is visible without
+  being shown, and the REST/MCP responses never contain `psk` (write-only). Editing: `entries` is replaced as a
+  whole, entries are matched by `name`, and an entry without `psk` keeps the stored password (a new entry needs one);
+- cleanup (`omada_auto_cleanup`) deletes profiles missing from the inventory. Ordering: `requires = ("vlans",)`; the
+  deletes wait for the last phase (not `inline_deletes`), so the future SSID resource (`requires = ("ppsk_profiles",)`)
+  has switched profiles before the old one is deleted, and the controller refuses to delete one an SSID still uses;
+- references: `entries.vlan` must name an inventory VLAN by name or number; a VLAN cannot be deleted or get another
+  number while an entry refers to it by number (by name it can: the new number is applied). Unlike the role, an
+  unresolvable VLAN name is an error, not 0;
+- `ids()` gives name -> profile id for the SSIDs.
+
+Assumptions about the real detail response (verified only by the e2e suite): `result.ppsk[]` entries carry `name`,
+`psk` and an integer `vlan`; a missing or 0 `vlan` means none.
 
 ## mDNS forwarding
 

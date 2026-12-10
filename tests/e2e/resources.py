@@ -64,6 +64,26 @@ RESOURCES = {
         created={"vlan": 40, "gatewaySubnet": "192.168.40.1/24", "igmpSnoopEnable": True},
         updated={"vlan": 40, "gatewaySubnet": "192.168.41.1/24"},
     ),
+    "ppsk_profiles": Resource(
+        path="/ppsk-profiles",
+        name="e2e-ppsk",
+        baseline=("Test-PPSK-VLANs",),  # created by the ppsk_profiles role before the service tests
+        create={"entries": [{"name": "alice", "psk": "e2e-pass-alice", "vlan": "Test-Trusted"},
+                            {"name": "bob", "psk": "e2e-pass-bob"}]},
+        update={"entries": [{"name": "alice", "vlan": 20},  # no psk: the stored password is kept
+                            {"name": "bob", "psk": "e2e-pass-bob-2"}]},
+        rogue={"name": "e2e-rogue", "entries": [{"name": "rex", "psk": "e2e-pass-rex"}]},
+        drift={"entries": [{"name": "alice", "psk": "e2e-pass-drifted", "vlan": 10},
+                           {"name": "bob", "psk": "e2e-pass-bob"}]},
+        live=lambda ctl: ctl.ppsk_profiles(),
+        drop=lambda ctl, name: ctl.delete_ppsk_profile(name),
+        direct_create=lambda ctl, f: ctl.create_ppsk_profile(f["name"], f["entries"]),
+        direct_update=lambda ctl, name, fields: ctl.update_ppsk_profile(name, fields["entries"]),
+        created={"entries": [{"name": "alice", "psk": "e2e-pass-alice", "vlan": 10},
+                             {"name": "bob", "psk": "e2e-pass-bob"}]},
+        updated={"entries": [{"name": "alice", "psk": "e2e-pass-alice", "vlan": 20},
+                             {"name": "bob", "psk": "e2e-pass-bob-2"}]},
+    ),
     "port_forward": Resource(
         path="/port-forwards",
         name="e2e-web",
