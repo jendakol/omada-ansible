@@ -63,12 +63,14 @@
   delay: "{{ omada_api_retry_delay | default(5) }}"
   until: (omada_ssids_resp.status | default(-1) | int) != -1 and (omada_ssids_resp.status | default(-1) | int) < 500
   when: wifi_ssids is defined and (wifi_ssids | length > 0) and _wlan_profile_id != ''
+  no_log: true  # the items carry the passphrases
   tags: [wifi]
 
 - name: Build map of existing SSIDs
   set_fact:
     omada_ssids_existing: "{{ omada_ssids_resp.json.result.data | default(omada_ssids_resp.json.data | default([])) }}"
   when: wifi_ssids is defined and (wifi_ssids | length > 0) and omada_ssids_resp is defined
+  no_log: true
   tags: [wifi]
 
 # ============================================
