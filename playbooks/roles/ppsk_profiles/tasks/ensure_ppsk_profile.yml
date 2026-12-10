@@ -109,6 +109,67 @@
   when: _existing_ppsk != '' and _existing_ppsk is not none
   tags: [ppsk]
 
+# The list has no entries; the detail GET returns them with the passwords in clear text.
+# Compare name, psk and VLAN number (no VLAN = 0) and write only on a difference.
+- name: Fetch details of the existing PPSK profile {{ ppsk_item.name }}
+  uri:
+    url: "{{ omada_api_base }}/setting/profiles/ppsk/{{ _existing_ppsk.id }}"
+    method: GET
+    headers: "{{ omada_headers }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  register: _ppsk_detail
+  when: _existing_ppsk != '' and _existing_ppsk is not none
+  changed_when: false
+  failed_when: _ppsk_detail.status != 200 or (_ppsk_detail.json is defined and (_ppsk_detail.json.errorCode | default(0)) != 0)
+  retries: "{{ omada_api_retries | default(3) }}"
+  delay: "{{ omada_api_retry_delay | default(5) }}"
+  until: (_ppsk_detail.status | default(-1) | int) != -1 and (_ppsk_detail.status | default(-1) | int) < 500
+  no_log: true
+  tags: [ppsk]
+
+- name: Initialize PPSK entry comparison lists
+  set_fact:
+    _ppsk_want_cmp: []
+    _ppsk_have_cmp: []
+  tags: [ppsk]
+
+- name: Normalize wanted PPSK entries
+  set_fact:
+    _ppsk_want_cmp: "{{ _ppsk_want_cmp + [{'name': item.name | string, 'psk': item.psk | string, 'vlan': item.vlan | default(0) | int}] }}"
+  loop: "{{ _ppsk_entries_final }}"
+  loop_control:
+    label: "{{ item.name }}"
+  no_log: true
+  tags: [ppsk]
+
+- name: Normalize live PPSK entries
+  set_fact:
+    _ppsk_have_cmp: "{{ _ppsk_have_cmp + [{'name': item.name | default('') | string, 'psk': item.psk | default('') | string, 'vlan': item.vlan | default(0) | int}] }}"
+  loop: "{{ _ppsk_detail.json.result.ppsk | default([]) }}"
+  loop_control:
+    label: "{{ item.name | default('') }}"
+  when: _existing_ppsk != '' and _existing_ppsk is not none
+  no_log: true
+  tags: [ppsk]
+
+- name: Decide whether PPSK profile {{ ppsk_item.name }} needs a write
+  set_fact:
+    _ppsk_unchanged: >-
+      {{
+        _existing_ppsk != '' and _existing_ppsk is not none
+        and (_ppsk_have_cmp | sort(attribute='name')) == (_ppsk_want_cmp | sort(attribute='name'))
+      }}
+  no_log: true
+  tags: [ppsk]
+
+- name: Debug PPSK profile comparison for {{ ppsk_item.name }}
+  debug:
+    msg: "PPSK profile '{{ ppsk_item.name }}': {{ 'unchanged' if _ppsk_unchanged | bool else 'differs' }} ({{ _ppsk_want_cmp | length }} wanted, {{ _ppsk_have_cmp | length }} live entries)"
+  when: omada_api_debug | default(false)
+  tags: [ppsk]
+
 - name: Debug PPSK config to be sent
   debug:
     var: _ppsk_config
@@ -151,7 +212,7 @@
     status_code: [200, 204]
     return_content: true
   register: _update_ppsk_result
-  when: _existing_ppsk != '' and _existing_ppsk is not none
+  when: _existing_ppsk != '' and _existing_ppsk is not none and not (_ppsk_unchanged | bool)
   changed_when: _update_ppsk_result.status in [200, 204] and (_update_ppsk_result.json.errorCode | default(0)) == 0
   failed_when: _update_ppsk_result.status not in [200, 204] or (_update_ppsk_result.json is defined and (_update_ppsk_result.json.errorCode | default(0)) != 0)
   retries: "{{ omada_api_retries | default(3) }}"
