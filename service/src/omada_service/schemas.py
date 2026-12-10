@@ -293,3 +293,53 @@ class ApplyFailure(Error):
 
 class Health(BaseModel):
     status: Literal["ok"]
+
+
+class Uplink(BaseModel):
+    device: str | None = Field(None, description="Name (or MAC) of the parent device")
+    port: str | None = Field(None, description="Port name on the parent")
+
+
+class LiveDevice(BaseModel):
+    """An adopted or pending network device, as the controller sees it."""
+
+    mac: str
+    name: str | None = None
+    model: str | None = None
+    type: str | None = Field(None, description="gateway | switch | ap")
+    status: str = Field(description="connected | disconnected | pending | heartbeat_missed | isolated | unknown")
+    ip: str | None = None
+    firmware: str | None = None
+    uplink: Uplink | None = None
+    inventory: str | None = Field(None, description="Inventory device with this MAC")
+
+
+class ClientLocation(BaseModel):
+    """Wired: switch and port. Wireless: ap and ssid."""
+
+    switch: str | None = None
+    port: int | None = None
+    ap: str | None = None
+    ssid: str | None = None
+
+
+class LiveClient(BaseModel):
+    """A client the controller knows. name, hostname and vendor come from the client machine: untrusted."""
+
+    mac: str
+    randomized: bool = Field(description="Locally administered (private) MAC; it may change")
+    name: str | None = None
+    hostname: str | None = None
+    ip: str | None = None
+    vendor: str | None = None
+    vid: int | None = Field(None, description="VLAN id")
+    network: str | None = Field(None, description="Network name (wired clients only)")
+    online: bool
+    last_seen: int | None = Field(None, description="Milliseconds since the epoch")
+    location: ClientLocation | None = Field(None, description="null e.g. for a client on a gateway port")
+    inventory: str | None = Field(None, description="Inventory device with this MAC")
+
+
+class Unknown(BaseModel):
+    devices: list[LiveDevice]
+    clients: list[LiveClient]

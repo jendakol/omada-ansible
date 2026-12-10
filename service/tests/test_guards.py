@@ -26,6 +26,8 @@ MCP_TOOLS = {
     "list_firewall_rules": "list_firewall_rules", "get_firewall_rule": None, "set_firewall_rule": "set_firewall_rule",
     "move_firewall_rule": "move_firewall_rule", "delete_firewall_rule": "delete_firewall_rule", "pending": "pending_changes", "discard": "discard_changes",
     "plan": "plan", "apply": "apply", "rollback": "rollback",
+    "list_live_devices": "list_live_devices", "list_live_clients": "list_live_clients",
+    "list_unknown_devices": "list_unknown_devices",
 }
 
 

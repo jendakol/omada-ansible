@@ -97,6 +97,9 @@ Known gaps:
   own-strings part is a no-op.
 - The service refuses unknown keys in the YAML (edits and plan), the Ansible roles ignore them; parity tests use
   inventories without unknown keys.
+- The throwaway controller has no devices or connected clients, so the `/live` endpoints are only checked to answer
+  (clients known from earlier DHCP reservations show as offline, never seen); how devices, clients and the inventory
+  are joined is covered by the unit tests.
 - Changing `binding_type` of an existing switch rule is not refused on edit: the controller refuses it at apply
   (-33616) and the automatic rollback restores the rule (needs no switch; not in e2e).
 

@@ -12,6 +12,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictInt, field_validator, model_validator
 
+from omada_core import live
 from omada_core.changes import ApplyError
 from omada_core.dhcp import normalize_mac
 from omada_core.engine import Engine
@@ -328,6 +329,10 @@ class Ops:
 
     def pending(self) -> dict[str, Any]:
         return self._run("read", "pending", {}, self.engine.pending, audit=False)
+
+    def live(self, action: str, view: Callable[..., Any], *args: Any) -> Any:
+        """A view (live.devices / clients / unknown) of the cached controller snapshot."""
+        return self._run("read", action, {}, lambda: view(*self.engine.live.read(), *args), audit=False)
 
     def upsert(self, action: str, key: str, name: str, fields: BaseModel, scope: str | None = None) -> dict[str, Any]:
         patch = fields.model_dump(exclude_unset=True)

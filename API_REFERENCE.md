@@ -1189,11 +1189,14 @@ POST /openapi/v2/{omadacId}/sites/{siteId}/clients
 Wired client (shortened):
 ```json
 {"mac": "AA-BB-CC-DD-EE-10", "name": "<name>", "hostName": "<hostname>", "ip": "192.0.2.10", "vendor": "<vendor>",
- "wireless": false, "active": true, "lastSeen": 0, "uptime": 0, "vid": 20, "networkName": "IoT",
+ "wireless": false, "active": true, "lastSeen": 1700000000000, "uptime": 0, "vid": 20, "networkName": "IoT",
  "switchMac": "AA-BB-CC-DD-EE-01", "switchName": "<switch>", "port": 3, "standardPort": "3"}
 ```
 Wireless clients have `apMac`, `apName`, `ssid`, `rssi`, `channel`, `radioId` instead of the switch fields. Clients
 cabled to a gateway port have no location at all. Several clients can share one switch port.
+
+Scope 0 also lists MACs the controller only knows from settings (seen with DHCP reservations): `active: false`,
+`lastSeen: 0` (never connected), no `ip`, `vendor` "Unknown".
 
 `GET /openapi/v1/.../clients` and web v2 `GET .../clients` return online clients only; web v2 `insight/clients`
 has no switch or port fields.
@@ -1209,7 +1212,7 @@ GET /{omadacId}/api/v2/grid/devices/adopted?currentPage=1&currentPageSize=100   
 ```json
 {"mac": "AA-BB-CC-DD-EE-01", "name": "<name>", "type": "switch", "model": "<model>", "modelVersion": "1.0",
  "ip": "192.0.2.2", "status": 1, "detailStatus": 14, "firmwareVersion": "<version>", "sn": "<serial>",
- "uptime": "1day 2h", "lastSeen": 0}
+ "uptime": "1day 2h", "lastSeen": 1700000000000}
 ```
 *Unverified* (static): OpenAPI `status`: 0 disconnected, 1 connected, 2 pending, 3 heartbeat missed, 4 isolated (web v2 calls this
 `statusCategory`). The list has no uplink fields.

@@ -142,6 +142,9 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | PUT | `/api/v1/multicast-forwarding` | edit | replace the mapping (omitted fields are removed) |
 | PATCH | `/api/v1/multicast-forwarding` | edit | create or patch; `null` removes a key; lists are replaced whole |
 | DELETE | `/api/v1/multicast-forwarding` | edit | remove the key from the YAML (the controller's rule stays) |
+| GET | `/api/v1/live/devices` | read | adopted and pending devices on the controller |
+| GET | `/api/v1/live/clients?scope=all\|online\|offline` | read | clients and where they are connected |
+| GET | `/api/v1/live/unknown` | read | devices and clients whose MAC no inventory device has |
 | GET | `/api/v1/pending` | read | uncommitted inventory diff |
 | POST | `/api/v1/discard` | edit | revert files edited through the service |
 | POST | `/api/v1/plan` | read | |
@@ -157,7 +160,7 @@ After changing the API, regenerate the file: `UPDATE_OPENAPI=1 pytest tests/test
 while it is stale).
 
 Errors: 401 no or invalid token, 403 missing scope (checked before the body is validated), 404 unknown object or
-plan, 409 stale plan, 422 invalid input or guard, 502 controller error. Error texts never quote request input: a
+plan, 409 stale plan, 422 invalid input or guard, 502 controller error, 503 live read during a plan or apply. Error texts never quote request input: a
 422 for the request body lists location and error type only, and messages name the field, not the value
 (network names and raw group ids that fail the plan are counted, not listed).
 Unknown fields are rejected (the Ansible roles ignore unknown keys in the YAML; the service refuses them in edits
@@ -186,11 +189,30 @@ Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_ppsk_profiles`, `set_ppsk_
 `delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
 `delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
 `get_multicast_forwarding`, `set_multicast_forwarding` (`replace=true` = PUT), `reset_multicast_forwarding`,
+`list_live_devices`, `list_live_clients`, `list_unknown_devices`,
 `pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
 
 ```bash
 claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Authorization: Bearer $TOKEN"
 ```
+
+## Live state
+
+`/live/*` shows what the controller observes. It is read-only and nothing of it is written to the inventory.
+
+- `inventory` is the name of the `devices` entry with the same MAC, or `null`. To take over a new device, PATCH
+  `/devices/{name}` with its `mac` (plus `ip` and `network` for a reservation), then plan and apply.
+- A client's `location` is `{switch, port}` or `{ap, ssid}`; `null` e.g. behind a gateway port. `randomized` marks a
+  private (changing) MAC, which would keep showing up in `/live/unknown`.
+- The controller also lists MACs it only knows from settings (e.g. a DHCP reservation) as offline clients, with
+  `last_seen: null`; `/live/unknown` leaves those out.
+- Client `name`, `hostname` and `vendor` come from the client machines: **untrusted data**, also for an MCP agent.
+- All three endpoints share one snapshot: at most one controller login per 15 s, one fetch at a time. The registry is
+  read on every request.
+- Plan, apply and live fetches never talk to the controller at the same time (it is not known whether a second login
+  ends the first session). A live request waits up to 10 s, then serves the previous snapshot, or 503 without one.
+- The e2e throwaway controller has no devices or connected clients: e2e checks the calls, the joins are covered by
+  unit tests.
 
 ## VLANs
 

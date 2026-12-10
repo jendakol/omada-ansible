@@ -330,3 +330,14 @@ def test_ppsk_ssid_profile_and_vlan_changes_are_seen(api, ctl):
     for name in ("e2e-ppsk", "e2e-ppsk-b"):
         api.ok("DELETE", f"/ppsk-profiles/{name}")
     api.apply(("delete", "e2e-ppsk"), ("delete", "e2e-ppsk-b"), ("delete", "e2e-ssid"))
+
+
+def test_live_state_of_a_controller_without_devices(api):
+    """No hardware: this checks the calls themselves (paths, paging, session) on a real controller. The controller
+    also lists MACs it only knows from settings (e.g. DHCP reservations of earlier tests) as offline clients."""
+    assert api.ok("GET", "/live/devices") == []
+    clients = api.ok("GET", "/live/clients")
+    assert all(not c["online"] and c["location"] is None and c["last_seen"] is None for c in clients)
+    assert api.ok("GET", "/live/clients?scope=online") == []
+    assert api.ok("GET", "/live/clients?scope=offline") == clients
+    assert api.ok("GET", "/live/unknown") == {"devices": [], "clients": []}

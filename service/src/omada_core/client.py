@@ -101,14 +101,15 @@ class OmadaClient:
         resp = self._send(method, url, json=json, params=params)
         return self._result(resp, f"{method} {path}")
 
-    def openapi_request(self, method: str, path: str, json: Any = None, params: dict[str, Any] | None = None) -> Any:
-        """Call the site-scoped OpenAPI base (`/openapi/v1/{cid}/sites/{siteId}{path}`) with the login session.
+    def openapi_request(self, method: str, path: str, json: Any = None, params: dict[str, Any] | None = None,
+                        version: int = 1) -> Any:
+        """Call the site-scoped OpenAPI base (`/openapi/v{version}/{cid}/sites/{siteId}{path}`) with the login session.
         Variable parts of `path` must be built with path_segment(); a path with dot segments, `?`, `#` or control
         characters is refused (query parameters go in `params`)."""
         if self.cid is None or self.site_id is None:
             raise OmadaError("not logged in")
         _check_path(path)
-        full = f"/openapi/v1/{self.cid}/sites/{self.site_id}{path}"
+        full = f"/openapi/v{int(version)}/{self.cid}/sites/{self.site_id}{path}"
         resp = self._send(method, self.url + full, json=json, params=params,
                           headers={"omada-request-source": "web-local"})
         return self._result(resp, f"{method} {full}")

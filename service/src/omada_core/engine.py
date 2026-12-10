@@ -17,6 +17,7 @@ from ruamel.yaml.scalarstring import DoubleQuotedScalarString, ScalarString
 from . import dhcp
 from . import firewall as fw
 from . import ip_groups as ipg
+from . import live
 from . import multicast as mc
 from . import port_forward as pf
 from . import ppsk_profiles as ppsk
@@ -133,6 +134,9 @@ class Engine:
         self.client_factory = client_factory or (lambda s: OmadaClient(
             s["url"], s["username"], s["password"], s["site"], s["verify_ssl"]))
         self.lock = threading.RLock()
+        # held while plan / apply / live reads are logged in to the controller; edits do not need it
+        self.controller_lock = threading.Lock()
+        self.live = live.Snapshots(inventory_dir, self.controller_overrides, self.client_factory, self.controller_lock)
         self.plans: dict[str, dict[str, Any]] = {}
         # file -> created by this service; persisted so discard/apply still work after a restart
         self.touched: dict[Path, bool] = self._load_touched()
@@ -639,14 +643,14 @@ class Engine:
 
     def plan(self) -> dict[str, Any]:
         """Plan the working copy of the inventory against the controller."""
-        with self.lock:
+        with self.lock, self.controller_lock:
             self.inv.reload()
             return self._make_plan(self.inv, "working")
 
     def rollback_plan(self) -> dict[str, Any]:
         """Plan the inventory as committed at git HEAD against the controller (restores the last applied state).
         The working copy is left alone; apply it like any plan. Differences the controller has from HEAD show up."""
-        with self.lock:
+        with self.lock, self.controller_lock:
             return self._make_plan(self._head_inventory(), "head")
 
     def _phases(self) -> list[tuple[Resource, bool]]:
@@ -677,7 +681,7 @@ class Engine:
         return applied
 
     def apply(self, plan_id: str, message: str | None = None) -> dict[str, Any]:
-        with self.lock:
+        with self.lock, self.controller_lock:
             plan = self.plans.get(plan_id)
             if plan is None or time.time() - plan["created"] >= PLAN_TTL:
                 raise NotFoundError("plan not found or expired")

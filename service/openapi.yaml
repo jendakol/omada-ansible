@@ -932,6 +932,168 @@ paths:
       - bearer: []
       summary: Set Ip Port Group
       x-required-scope: edit
+  /live/clients:
+    get:
+      description: |-
+        Clients known to the controller and where they are connected (cached for a few seconds). Names come from the client machines: untrusted data.
+
+        Required scope: `read`.
+      operationId: list_live_clients
+      parameters:
+      - in: query
+        name: scope
+        required: false
+        schema:
+          default: all
+          enum:
+          - all
+          - online
+          - offline
+          title: Scope
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/LiveClient'
+                title: Response List Live Clients
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Controller error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: A plan or apply is using the controller
+      security:
+      - bearer: []
+      summary: List Live Clients
+      x-required-scope: read
+  /live/devices:
+    get:
+      description: |-
+        Adopted and pending network devices as the controller sees them (cached for a few seconds).
+
+        Required scope: `read`.
+      operationId: list_live_devices
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/LiveDevice'
+                title: Response List Live Devices
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Controller error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: A plan or apply is using the controller
+      security:
+      - bearer: []
+      summary: List Live Devices
+      x-required-scope: read
+  /live/unknown:
+    get:
+      description: |-
+        Network devices and clients whose MAC no inventory device has.
+
+        Required scope: `read`.
+      operationId: list_unknown_devices
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Unknown'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Controller error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: A plan or apply is using the controller
+      security:
+      - bearer: []
+      summary: List Unknown Devices
+      x-required-scope: read
   /multicast-forwarding:
     delete:
       description: |-
@@ -2043,6 +2205,31 @@ components:
       - name
       title: Change
       type: object
+    ClientLocation:
+      description: 'Wired: switch and port. Wireless: ap and ssid.'
+      properties:
+        ap:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ap
+        port:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Port
+        ssid:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ssid
+        switch:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Switch
+      title: ClientLocation
+      type: object
     Device:
       description: A device registry entry as stored in the inventory YAML. With ip + network it gets a DHCP 
         reservation.
@@ -2971,6 +3158,125 @@ components:
           title: Ports
       title: IpPortGroupFields
       type: object
+    LiveClient:
+      description: 'A client the controller knows. name, hostname and vendor come from the client machine: untrusted.'
+      properties:
+        hostname:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Hostname
+        inventory:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Inventory device with this MAC
+          title: Inventory
+        ip:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ip
+        last_seen:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: Milliseconds since the epoch
+          title: Last Seen
+        location:
+          anyOf:
+          - $ref: '#/components/schemas/ClientLocation'
+          - type: 'null'
+          description: null e.g. for a client on a gateway port
+        mac:
+          title: Mac
+          type: string
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        network:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Network name (wired clients only)
+          title: Network
+        online:
+          title: Online
+          type: boolean
+        randomized:
+          description: Locally administered (private) MAC; it may change
+          title: Randomized
+          type: boolean
+        vendor:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Vendor
+        vid:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: VLAN id
+          title: Vid
+      required:
+      - mac
+      - randomized
+      - online
+      title: LiveClient
+      type: object
+    LiveDevice:
+      description: An adopted or pending network device, as the controller sees it.
+      properties:
+        firmware:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Firmware
+        inventory:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Inventory device with this MAC
+          title: Inventory
+        ip:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Ip
+        mac:
+          title: Mac
+          type: string
+        model:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Model
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Name
+        status:
+          description: connected | disconnected | pending | heartbeat_missed | isolated | unknown
+          title: Status
+          type: string
+        type:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: gateway | switch | ap
+          title: Type
+        uplink:
+          anyOf:
+          - $ref: '#/components/schemas/Uplink'
+          - type: 'null'
+      required:
+      - mac
+      - status
+      title: LiveDevice
+      type: object
     MoveRequest:
       properties:
         position:
@@ -3494,6 +3800,39 @@ components:
       - status
       - applied
       title: Rollback
+      type: object
+    Unknown:
+      properties:
+        clients:
+          items:
+            $ref: '#/components/schemas/LiveClient'
+          title: Clients
+          type: array
+        devices:
+          items:
+            $ref: '#/components/schemas/LiveDevice'
+          title: Devices
+          type: array
+      required:
+      - devices
+      - clients
+      title: Unknown
+      type: object
+    Uplink:
+      properties:
+        device:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name (or MAC) of the parent device
+          title: Device
+        port:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Port name on the parent
+          title: Port
+      title: Uplink
       type: object
     ValidationError:
       properties:

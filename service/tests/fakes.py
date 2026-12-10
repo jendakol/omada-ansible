@@ -161,6 +161,8 @@ class FakeController:
         self.ssids = [copy.deepcopy(s) for s in ssids or []]  # of the first WLAN group
         self.fail_ssids = set()  # (method, SSID name) of SSID writes that fail
         self.openapi_calls = []  # (method, path, json) of OpenAPI requests
+        self.live_devices, self.pending_devices, self.clients, self.uplinks = [], [], [], {}
+        self.live_page = None  # smaller pages than asked for
         self.reject_vlans = set()  # VLAN ids that param-check refuses
         self.fail_networks = set()  # (method, VLAN id) of network writes that fail (POST, PUT, DELETE)
         self.fail_rules = {}  # (method, rule name) -> successful writes allowed before it fails
@@ -274,9 +276,23 @@ class FakeController:
         self.ppsk[idx] = {**copy.deepcopy(json), "id": pid, "ssid": self.ppsk[idx]["ssid"]}
         return None
 
-    def openapi_request(self, method, path, json=None, params=None):
+    def _live(self, method, path, json, params, version):
+        """The OpenAPI lists of the live state, paged as the controller pages them (`self.live_page` per page)."""
+        if path == "/devices/uplink-info":
+            return [copy.deepcopy(self.uplinks.get(m, {"deviceMac": m})) for m in json["deviceMacs"]]
+        items, paging, version_ = {"/devices": (self.live_devices, params, 1),
+                                   "/grid/devices/pending": (self.pending_devices, params, 1),
+                                   "/clients": (self.clients, json, 2)}[path]
+        assert version == version_
+        page = paging["page"]
+        size = self.live_page or paging["pageSize"]
+        return {"totalRows": len(items), "data": copy.deepcopy(items[(page - 1) * size:page * size])}
+
+    def openapi_request(self, method, path, json=None, params=None, version=1):
         """The network endpoints of the OpenAPI base: param-check, confirm (create), {id}/confirm (update)."""
         self.openapi_calls.append((method, path, copy.deepcopy(json)))
+        if path in ("/devices", "/devices/uplink-info", "/grid/devices/pending", "/clients"):
+            return self._live(method, path, json, params, version)
         if method != "GET" and self.on_write:
             self.on_write(method, path)
         if path.startswith("/wireless-network/ssids/") and path.endswith("/enable"):
