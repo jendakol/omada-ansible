@@ -52,6 +52,19 @@ vlans:
 #   managed through omada-api
 ```
 
+#### Switch ports (omada-api only; the playbooks ignore it)
+```yaml
+switch_ports:
+  - name: "core-switch"        # device with `type: switch` and `mac`
+    ports:
+      - port: 3                # required; the other fields are managed only when listed
+        label: "PC"
+        native: "Trusted"
+        tagged: none           # none | all | ["IoT", "Guest"]
+        poe: true
+```
+See [service/README.md](../service/README.md#switch-ports) for what is refused.
+
 #### Wi‑Fi (single SSID, default VLAN Guests)
 ```yaml
 wifi:

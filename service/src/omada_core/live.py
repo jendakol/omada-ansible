@@ -20,7 +20,7 @@ class BusyError(RuntimeError):
     pass
 
 
-def _paged(client: OmadaClient, method: str, path: str, body: dict[str, Any] | None = None,
+def paged(client: OmadaClient, method: str, path: str, body: dict[str, Any] | None = None,
            version: int = 1) -> list[dict[str, Any]]:
     """All pages of an OpenAPI list; paging goes in the query of a GET and in the body of a POST."""
     items: list[dict[str, Any]] = []
@@ -37,12 +37,12 @@ def _paged(client: OmadaClient, method: str, path: str, body: dict[str, Any] | N
 
 
 def fetch(client: OmadaClient) -> dict[str, list[dict[str, Any]]]:
-    devices = _paged(client, "GET", "/devices")
-    pending = _paged(client, "GET", "/grid/devices/pending")
+    devices = paged(client, "GET", "/devices")
+    pending = paged(client, "GET", "/grid/devices/pending")
     macs = [d["mac"] for d in devices if d.get("mac")]
     uplinks = client.openapi_request("POST", "/devices/uplink-info", json={"deviceMacs": macs}) if macs else []
     # scope 0: online and offline
-    clients = _paged(client, "POST", "/clients", {"scope": 0}, version=2)
+    clients = paged(client, "POST", "/clients", {"scope": 0}, version=2)
     return {"devices": devices, "pending": pending, "uplinks": uplinks or [], "clients": clients}
 
 
@@ -56,6 +56,19 @@ class Snapshots:
         self.controller_lock, self.clock = controller_lock, clock
         self.lock = threading.Lock()
         self._cached: tuple[float, dict[str, Any], dict[str, Any]] | None = None  # (time, settings, data)
+
+    def run(self, fn: Callable[[Any, list[dict[str, Any]]], Any]) -> Any:
+        """fn(client, inventory devices), uncached, with the same exclusion as the snapshot."""
+        inv = Inventory(self.root)
+        settings = controller_settings(inv, self.overrides)
+        with self.lock:
+            if not self.controller_lock.acquire(timeout=WAIT):
+                raise BusyError("a plan or apply is using the controller; try again later")
+            try:
+                with self.client_factory(settings) as client:
+                    return fn(client, plain(inv.get(DEVICES_KEY)) or [])
+            finally:
+                self.controller_lock.release()
 
     def read(self) -> tuple[dict[str, list[dict[str, Any]]], dict[str, str]]:
         """(snapshot, MAC -> device name of the inventory). The inventory is read anew each time, by an instance of

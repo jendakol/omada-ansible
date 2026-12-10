@@ -161,6 +161,8 @@ class FakeController:
         self.ssids = [copy.deepcopy(s) for s in ssids or []]  # of the first WLAN group
         self.fail_ssids = set()  # (method, SSID name) of SSID writes that fail
         self.openapi_calls = []  # (method, path, json) of OpenAPI requests
+        self.switches = {}  # MAC -> (switch detail, {port number: port detail})
+        self.on_port_write = None  # callback(port detail, body) after a port write, to distort it
         self.live_devices, self.pending_devices, self.clients, self.uplinks = [], [], [], {}
         self.live_page = None  # smaller pages than asked for
         self.reject_vlans = set()  # VLAN ids that param-check refuses
@@ -198,6 +200,13 @@ class FakeController:
         self.calls.append((method, path, json))
         if method != "GET" and self.on_write:
             self.on_write(method, path)
+        if path.startswith("/switches/"):
+            assert method == "GET"
+            parts = path.split("/")[2:]
+            if parts[0] not in self.switches:
+                raise OmadaError(f"GET {path}: HTTP 200, errorCode -1", 200, -1)
+            detail, ports = self.switches[parts[0]]
+            return copy.deepcopy(detail if len(parts) == 1 else ports[int(parts[2])])
         if path == pf.WAN_PATH:
             return copy.deepcopy(WAN_RESULT)
         if path.startswith(vlans.PATH + "/"):
@@ -295,6 +304,14 @@ class FakeController:
             return self._live(method, path, json, params, version)
         if method != "GET" and self.on_write:
             self.on_write(method, path)
+        if path.startswith("/switches/"):
+            assert method == "PATCH"
+            _, _, mac, _, number = path.split("/")
+            port = self.switches[mac][1][int(number)]
+            port.update(copy.deepcopy(json))
+            if self.on_port_write:
+                self.on_port_write(port, json)
+            return None
         if path.startswith("/wireless-network/ssids/") and path.endswith("/enable"):
             assert method == "PATCH" and set(json) == {"ssidEnable"}
             sid = path.split("/")[3]

@@ -76,6 +76,23 @@ class WifiSsid(BaseModel):
     default_network: str | None = Field(None, description="Not applied (the role ignores it)")
 
 
+class SwitchPortEntry(BaseModel):
+    """A managed port as stored in the inventory YAML; a missing field is not managed."""
+
+    port: int
+    label: str | None = None
+    native: str | None = Field(None, description="Untagged network name")
+    tagged: str | list[str] | None = Field(None, description="none | all | network names")
+    poe: bool | None = None
+
+
+class SwitchPortSet(BaseModel):
+    """The managed ports of one switch; `name` is a device of the inventory."""
+
+    name: str
+    ports: list[SwitchPortEntry]
+
+
 class Multicast(BaseModel):
     """mDNS forwarding as stored in the inventory YAML (one gateway rule on the controller)."""
 
@@ -178,6 +195,10 @@ class PpskProfileEdit(EditResult):
 
 class WifiSsidEdit(EditResult):
     item: WifiSsid | None = Field(None, description="The SSID after the edit (created/updated)")
+
+
+class SwitchPortsEdit(EditResult):
+    item: SwitchPortSet | None = Field(None, description="The entry after the edit (created/updated)")
 
 
 class PortForwardEdit(EditResult):
@@ -343,3 +364,16 @@ class LiveClient(BaseModel):
 class Unknown(BaseModel):
     devices: list[LiveDevice]
     clients: list[LiveClient]
+
+
+class LivePort(BaseModel):
+    """A switch port as the controller has it."""
+
+    port: int
+    label: str | None = None
+    native: str | None = None
+    tagged: str | list[str] | None = Field(None, description="none | all | network names")
+    poe: bool
+    link: bool
+    follows_profile: bool = Field(description="VLANs come from the port profile; native and tagged may be stale")
+    protected: str | None = Field(None, description="Why only the label of the port may be changed")

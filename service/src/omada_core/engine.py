@@ -21,6 +21,7 @@ from . import live
 from . import multicast as mc
 from . import port_forward as pf
 from . import ppsk_profiles as ppsk
+from . import switch_ports as swp
 from . import vlans
 from . import wifi_ssids as wifi
 from .changes import ApplyError, DanglingReference, InventoryError
@@ -36,10 +37,10 @@ STATE_FILE = "omada-api-state.json"  # in the git dir
 CLEANUP_KEY = "omada_auto_cleanup"
 # Registered in site.yml role order; planning and applying follow `requires` (see resource.ordered).
 RESOURCES: list[Resource] = [vlans.Vlans(), dhcp.Reservations(), ppsk.PpskProfiles(), wifi.WifiSsids(), ipg.IpGroups(), ipg.IpPortGroups(), fw.AclRules(),
-                              mc.Multicast(), pf.PortForwards()]
+                              mc.Multicast(), pf.PortForwards(), swp.SwitchPorts()]
 # Inventory lists the service edits.
 COLLECTIONS: dict[str, Collection] = {c.key: c for c in (vlans.COLLECTION, dhcp.COLLECTION, ppsk.COLLECTION, wifi.COLLECTION, ipg.IP_COLLECTION, ipg.PORT_COLLECTION,
-                                                           fw.COLLECTION, pf.COLLECTION)}
+                                                           fw.COLLECTION, pf.COLLECTION, swp.COLLECTION)}
 # Inventory mappings the service edits (one object per key).
 SINGLETONS: dict[str, Singleton] = {mc.SINGLETON.key: mc.SINGLETON}
 
@@ -259,6 +260,43 @@ class Engine:
         pw = self.controller_overrides.get("password")
         return known | ({pw} if isinstance(pw, str) else set())
 
+    def live_ports(self, name: str) -> list[dict[str, Any]]:
+        """Current port settings of the switch device `name`."""
+        def read(client: Any, devices: list[dict[str, Any]]) -> list[dict[str, Any]]:
+            if not any(d.get("name") == name for d in devices):
+                raise NotFoundError("device not found")
+            mac = swp.switch_macs([{"name": name}], devices)[name]
+            return swp.current(client, mac, devices)
+
+        return self.live.run(read)
+
+    def set_switch_ports(self, name: str, ports: list[dict[str, Any]]) -> dict[str, Any]:
+        """Merge `ports` by port number into the switch's entry: a field set to None is no longer managed,
+        `remove` drops the port."""
+        with self.lock:
+            self.inv.reload()
+            items = plain(self.inv.get(swp.KEY) or [])
+            entry = next((e for e in items if isinstance(e, dict) and e.get("name") == name), {})
+            merged = {p["port"]: dict(p) for p in swp.validate([{"name": name, "ports": entry.get("ports") or []}])
+                      [0]["ports"]}
+            for patch in ports:
+                number = patch["port"]
+                if patch.get("remove"):
+                    if merged.pop(number, None) is None:
+                        raise InventoryError(f"port {number} is not listed")
+                    continue
+                port = merged.setdefault(number, {"port": number})
+                for k, v in patch.items():
+                    if k == "remove":
+                        continue
+                    if v is None:
+                        port.pop(k, None)
+                    else:
+                        port[k] = v
+            order = {k: i for i, k in enumerate(swp.PORT_KEYS)}
+            new = [{k: merged[n][k] for k in sorted(merged[n], key=order.__getitem__)} for n in sorted(merged)]
+            return self.upsert(swp.KEY, name, {"ports": new})
+
     def pending(self) -> dict[str, Any]:
         """Uncommitted inventory changes (git diff of the managed files)."""
         with self.lock:
@@ -335,7 +373,7 @@ class Engine:
             known = {i for t in ref.targets for o in inv_view.get(t) or [] if isinstance(o, dict)
                      for i in ref.idents(o)}
             for v in self._refs_of(obj, ref.field):
-                if v not in known:  # the name is not echoed: it may be any input
+                if v not in known and v not in ref.literals:  # the name is not echoed: it may be any input
                     errors.append(f"{self._who(coll, obj)}: {ref.field} refers to an unknown "
                                   f"{' or '.join(self._label(t) for t in ref.targets)}")
         return errors
@@ -352,6 +390,7 @@ class Engine:
                 if key not in ref.targets:
                     continue
                 gone = lost(ref) if lost else {i for o in targets for i in ref.idents(o)} | {name}
+                gone -= set(ref.literals)
                 for o in self._objects(coll, inv_view):
                     if (coll.key, o.get("name")) != (key, name) and gone & set(self._refs_of(o, ref.field)):
                         errors.append(f"{self._who(coll, o)} ({ref.field})")
@@ -709,6 +748,8 @@ class Engine:
             fresh = self._compute(client, inv)
             if [c.to_dict() for c in fresh["changes"]] != plan["changes"]:
                 raise ConflictError("controller state changed since the plan was made; plan again")
+            if fresh["violations"]:  # guards may depend on controller state outside the changes
+                raise GuardError("; ".join(fresh["violations"]))
             try:
                 applied = self._run_changes(client, fresh["changes"])
             except ApplyError as e:

@@ -1157,6 +1157,13 @@ also reset `profileOverrideEnable` to `false` and dropped `topoNotifyEnable` (mi
 All keys above exist under the same name at the top level of the port detail (`portStatus.linkSpeed` / `duplex`
 are the negotiated link, not the setting). So: read the detail, overlay the change, PATCH.
 
+The VLAN override cannot be turned off on a port whose profile has VLAN configuration disabled (seen with the
+built-in `All`): `profileVlanOverrideEnable: false` gives `errorCode -39840`, "When the VLAN configuration in the
+profile bound to the port is disabled, the VLAN configuration of the port cannot follow the profile." Nothing is
+changed.
+
+Related switch detail keys: `es`, `statusCategory` (1 connected), `uplinkPort`, `downlinkList[].port`.
+
 ### LLDP neighbours
 ```
 GET /openapi/v1/{omadacId}/sites/{siteId}/switches/<switch-mac>/lldp-neighbors?page=1&pageSize=100
@@ -1192,6 +1199,7 @@ Wired client (shortened):
  "wireless": false, "active": true, "lastSeen": 1700000000000, "uptime": 0, "vid": 20, "networkName": "IoT",
  "switchMac": "AA-BB-CC-DD-EE-01", "switchName": "<switch>", "port": 3, "standardPort": "3"}
 ```
+On a site without an Omada gateway wired clients have no `ip`.
 Wireless clients have `apMac`, `apName`, `ssid`, `rssi`, `channel`, `radioId` instead of the switch fields. Clients
 cabled to a gateway port have no location at all. Several clients can share one switch port.
 

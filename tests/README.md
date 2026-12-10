@@ -100,6 +100,10 @@ Known gaps:
 - The throwaway controller has no devices or connected clients, so the `/live` endpoints are only checked to answer
   (clients known from earlier DHCP reservations show as offline, never seen); how devices, clients and the inventory
   are joined is covered by the unit tests.
+- Switch ports (`switch_ports`) have no entry in `e2e/resources.py`: the throwaway controller has no switch and
+  none can be faked. e2e only plans an entry for a switch the controller does not know (a violation, nothing
+  written); mapping, guards, verification and rollback are covered by the unit tests on responses recorded from an
+  ES208GP. No automated test writes a port of a real switch.
 - Changing `binding_type` of an existing switch rule is not refused on edit: the controller refuses it at apply
   (-33616) and the automatic rollback restores the rule (needs no switch; not in e2e).
 

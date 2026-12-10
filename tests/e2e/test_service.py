@@ -332,6 +332,17 @@ def test_ppsk_ssid_profile_and_vlan_changes_are_seen(api, ctl):
     api.apply(("delete", "e2e-ppsk"), ("delete", "e2e-ppsk-b"), ("delete", "e2e-ssid"))
 
 
+def test_switch_ports_of_a_switch_the_controller_does_not_have(api):
+    """No hardware: the networks and clients calls run, the unknown switch is a violation and nothing is written."""
+    api.ok("PATCH", "/devices/e2e-switch", {"type": "switch", "mac": "AA-BB-CC-DD-EE-70"})
+    api.ok("PATCH", "/switch-ports/e2e-switch", {"ports": [{"port": 1, "label": "e2e"}]})
+    plan = api.plan()
+    assert plan["changes"] == [] and "cannot be read" in plan["violations"][0], plan
+    api.ok("DELETE", "/switch-ports/e2e-switch")
+    api.ok("DELETE", "/devices/e2e-switch")
+    assert api.plan()["changes"] == []
+
+
 def test_live_state_of_a_controller_without_devices(api):
     """No hardware: this checks the calls themselves (paths, paging, session) on a real controller. The controller
     also lists MACs it only knows from settings (e.g. DHCP reservations of earlier tests) as offline clients."""

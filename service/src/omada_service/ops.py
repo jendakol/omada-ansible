@@ -57,7 +57,7 @@ class DeviceFields(BaseModel):
 
     mac: str | None = Field(None, description="MAC address; stored as AA-BB-CC-DD-EE-FF")
     network: str | None = Field(None, description="Network (VLAN) name on the controller")
-    type: str | None = Field(None, description="wifi | wired")
+    type: str | None = Field(None, description="wifi | wired | switch")
     ip: str | None = Field(None, description="Reserved IPv4 address; with network it creates a DHCP reservation")
     hostname: str | None = Field(None, description="Client name on the controller; defaults to the device name")
     description: str | None = None
@@ -252,6 +252,28 @@ class FirewallRuleFields(BaseModel):
                                                   "counterpart in the other type (default true; never sent)")
 
 
+class SwitchPort(BaseModel):
+    """One port; omitted fields stay, null stops managing a field."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    port: StrictInt = Field(ge=1)
+    label: str | None = Field(None, description="Port name on the controller")
+    native: str | None = Field(None, description="Untagged network name")
+    tagged: Literal["none", "all"] | list[str] | None = Field(
+        None, description="none: access port; all: trunk of every network; a list: custom trunk of these networks")
+    poe: StrictBool | None = None
+    remove: StrictBool | None = Field(None, description="true: drop the port from the inventory (nothing is reset)")
+
+
+class SwitchPortsFields(BaseModel):
+    """Ports are merged by number; unlisted ports of the entry stay as they are."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    ports: list[SwitchPort]
+
+
 @dataclass(frozen=True)
 class SingletonApi:
     """REST + MCP of a singleton (one mapping under an inventory key): GET/PUT/PATCH/DELETE `path` and the MCP
@@ -333,6 +355,14 @@ class Ops:
     def live(self, action: str, view: Callable[..., Any], *args: Any) -> Any:
         """A view (live.devices / clients / unknown) of the cached controller snapshot."""
         return self._run("read", action, {}, lambda: view(*self.engine.live.read(), *args), audit=False)
+
+    def live_ports(self, switch: str) -> list[dict[str, Any]]:
+        return self._run("read", "list_live_ports", {}, lambda: self.engine.live_ports(switch), audit=False)
+
+    def set_switch_ports(self, name: str, fields: SwitchPortsFields) -> dict[str, Any]:
+        ports = fields.model_dump(exclude_unset=True)["ports"]
+        return self._run("edit", "set_switch_ports", {"name": name, "ports": ports},
+                         lambda: self.engine.set_switch_ports(name, ports))
 
     def upsert(self, action: str, key: str, name: str, fields: BaseModel, scope: str | None = None) -> dict[str, Any]:
         patch = fields.model_dump(exclude_unset=True)

@@ -51,7 +51,7 @@ set/delete (edit YAML) ─► pending (git diff) ─► plan (live diff, plan_id
 A `Resource` declares `requires` (names of the resources whose objects it refers to). The engine sorts the
 registry topologically (ties keep the registration order, which is the order of the `site.yml` roles: vlans,
 dhcp_reservations, ppsk_profiles, wifi, ip_groups, firewall_policies, multicast_services, wireguard,
-port_forward; a cycle or unknown name fails at start-up) and applies in two phases:
+port_forward, then switch_ports, which has no role; a cycle or unknown name fails at start-up) and applies in two phases:
 
 1. creates and updates in that order, so the referenced objects exist before their referrers;
 2. deletes in the reverse order, so a referrer (ACL, SSID, ...) has changed or gone before what it referred to.
@@ -121,10 +121,14 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/wifi-ssids/{name}` | read | |
 | PATCH | `/api/v1/wifi-ssids/{name}` | edit | create (needs `password` or `ppsk_profile`) or patch; an omitted `password` keeps the stored one |
 | DELETE | `/api/v1/wifi-ssids/{name}` | edit | |
+| GET | `/api/v1/switch-ports` | read | managed switch ports from YAML |
+| GET | `/api/v1/switch-ports/{name}` | read | `name` is the switch device |
+| PATCH | `/api/v1/switch-ports/{name}` | edit | `ports` are merged by number; `null` stops managing a field, `remove: true` a port |
+| DELETE | `/api/v1/switch-ports/{name}` | edit | stop managing; no port changes |
 | GET | `/api/v1/devices` | read | device registry from YAML |
 | GET | `/api/v1/devices/{name}` | read | |
 | PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
-| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward or an IP group refers to the device |
+| DELETE | `/api/v1/devices/{name}` | edit | refused while a port forward, an IP group or a switch port set refers to the device |
 | GET | `/api/v1/ip-groups` | read | IP groups from YAML |
 | GET | `/api/v1/ip-groups/{name}` | read | |
 | PATCH | `/api/v1/ip-groups/{name}` | edit | create or patch; `null` removes a key; lists are replaced whole |
@@ -145,6 +149,7 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/live/devices` | read | adopted and pending devices on the controller |
 | GET | `/api/v1/live/clients?scope=all\|online\|offline` | read | clients and where they are connected |
 | GET | `/api/v1/live/unknown` | read | devices and clients whose MAC no inventory device has |
+| GET | `/api/v1/live/ports?switch=<name>` | read | current port settings of a switch (not cached) |
 | GET | `/api/v1/pending` | read | uncommitted inventory diff |
 | POST | `/api/v1/discard` | edit | revert files edited through the service |
 | POST | `/api/v1/plan` | read | |
@@ -189,7 +194,8 @@ Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_ppsk_profiles`, `set_ppsk_
 `delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
 `delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
 `get_multicast_forwarding`, `set_multicast_forwarding` (`replace=true` = PUT), `reset_multicast_forwarding`,
-`list_live_devices`, `list_live_clients`, `list_unknown_devices`,
+`list_switch_ports`, `set_switch_ports`, `delete_switch_ports`,
+`list_live_devices`, `list_live_clients`, `list_unknown_devices`, `list_live_ports`,
 `pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
 
 ```bash
@@ -207,12 +213,48 @@ claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Author
 - The controller also lists MACs it only knows from settings (e.g. a DHCP reservation) as offline clients, with
   `last_seen: null`; `/live/unknown` leaves those out.
 - Client `name`, `hostname` and `vendor` come from the client machines: **untrusted data**, also for an MCP agent.
-- All three endpoints share one snapshot: at most one controller login per 15 s, one fetch at a time. The registry is
+- `devices`, `clients` and `unknown` share one snapshot: at most one controller login per 15 s, one fetch at a time. The registry is
   read on every request.
 - Plan, apply and live fetches never talk to the controller at the same time (it is not known whether a second login
   ends the first session). A live request waits up to 10 s, then serves the previous snapshot, or 503 without one.
 - The e2e throwaway controller has no devices or connected clients: e2e checks the calls, the joins are covered by
   unit tests.
+
+## Switch ports
+
+`switch_ports` (`infra_switch_ports.yml`) manages ports of ES ("Easy Managed") switches; other series are refused.
+The playbooks ignore it.
+
+```yaml
+switch_ports:
+  - name: "core-switch"          # a device with type: switch and mac
+    ports:
+      - port: 3
+        label: "PC"
+        native: "Trusted"        # untagged network (a VLAN of the inventory, or "LAN")
+        tagged: none             # none = access | all = trunk | [network names] = custom trunk
+        poe: false
+```
+
+- Only listed ports and listed fields are managed. Removing a port or an entry resets nothing.
+- PATCH merges ports by number (comments inside `ports` are lost). `GET /live/ports?switch=<name>` shows the current
+  settings to start from.
+- **Apply the first version on its own, with the current values** (an empty plan), then change it: as long as git
+  HEAD has no `switch_ports`, a failed apply is not rolled back automatically (the other resources neither).
+- A port is written as a whole, from its current settings with the managed fields laid over them. Changing the
+  VLANs or PoE turns the profile override of the port on. A port that follows its profile for VLANs needs both
+  `native` and `tagged`.
+- Every write is read back; a port that differs, or a switch that is not connected afterwards, gets its previous
+  settings again and the apply fails.
+- Plan violations (they block the apply): VLAN or PoE changes on the uplink, on a port with an adopted device behind
+  it or with the controller behind it; on a port with two or more online clients, taking away a network they use
+  or changing the native one while they use it; a disabled, aggregated or mirroring port; a port with settings the write does not carry (LLDP-MED,
+  802.1X, storm or bandwidth control, voice network, DHCP L2 relay, ...); PoE on a port without it; a switch that
+  is not connected or cannot be read.
+- **The guards are not complete.** The controller is found by the IP of its URL, either among the client IPs or as
+  the `ip` of a device whose `mac` is on the port. Without an Omada gateway wired clients have no IP, and a host
+  behind a port with one MAC is then not recognized. Check before changing the port your controller or this service
+  hangs on.
 
 ## VLANs
 
@@ -464,6 +506,8 @@ End-to-end tests against a real controller (throwaway one in Docker): `./tests/e
 [`tests/README.md`](../tests/README.md#end-to-end-tests-of-omada-api).
 The personal-data scan of `./tests/check.sh` only covers generic patterns unless the untracked
 `tests/.personal-patterns` exists (own domain, names; see `tests/scan-personal-data.sh`).
+
+Switch ports differ from the other lists: PATCH goes through `Engine.set_switch_ports` (merge by port number).
 
 Adding a resource type (see `omada_core/resource.py`):
 

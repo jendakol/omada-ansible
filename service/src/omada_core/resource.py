@@ -20,6 +20,7 @@ class Ref:
     target: str  # inventory key of the referenced list (never a Singleton)
     also: tuple[str, ...] = ()  # further lists: a name may be in any of them (e.g. IP groups or IP-Port groups)
     by: tuple[str, ...] = ("name",)
+    literals: tuple[str, ...] = ()  # values that are not names of the inventory
 
     def idents(self, obj: dict[str, Any]) -> set[str]:
         """The values by which `obj` (of a target list) can be referenced."""

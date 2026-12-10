@@ -1046,6 +1046,70 @@ paths:
       - bearer: []
       summary: List Live Devices
       x-required-scope: read
+  /live/ports:
+    get:
+      description: |-
+        Current port settings of one switch (a device of type switch). Not cached: one controller login per call.
+
+        Required scope: `read`.
+      operationId: list_live_ports
+      parameters:
+      - in: query
+        name: switch
+        required: true
+        schema:
+          title: Switch
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/LivePort'
+                title: Response List Live Ports
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+        '502':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Controller error
+        '503':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: A plan or apply is using the controller
+      security:
+      - bearer: []
+      summary: List Live Ports
+      x-required-scope: read
   /live/unknown:
     get:
       description: |-
@@ -1723,6 +1787,184 @@ paths:
       - bearer: []
       summary: Rollback
       x-required-scope: read
+  /switch-ports:
+    get:
+      description: |-
+        Managed switch ports of the inventory, one entry per switch.
+
+        Required scope: `read`.
+      operationId: list_switch_ports
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/SwitchPortSet'
+                title: Response List Switch Ports
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Switch Ports
+      x-required-scope: read
+  /switch-ports/{name}:
+    delete:
+      description: |-
+        Stop managing the ports of a switch; no port is changed or reset.
+
+        Required scope: `edit`.
+      operationId: delete_switch_ports
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchPortsEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Delete Switch Ports
+      x-required-scope: edit
+    get:
+      description: |-
+        Managed ports of one switch from the inventory.
+
+        Required scope: `read`.
+      operationId: get_switch_ports
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchPortSet'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Switch Ports
+      x-required-scope: read
+    patch:
+      description: |-
+        Edit managed ports of a switch (a device of type switch) in the inventory (nothing is applied). `ports` are merged by number; only the given fields are managed, `null` stops managing one, `remove: true` drops the port.
+
+        Required scope: `edit`.
+      operationId: set_switch_ports
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SwitchPortsFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SwitchPortsEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Switch Ports
+      x-required-scope: edit
   /vlans:
     get:
       description: |-
@@ -2338,7 +2580,7 @@ components:
           anyOf:
           - type: string
           - type: 'null'
-          description: wifi | wired
+          description: wifi | wired | switch
           title: Type
       title: DeviceFields
       type: object
@@ -3277,6 +3519,54 @@ components:
       - status
       title: LiveDevice
       type: object
+    LivePort:
+      description: A switch port as the controller has it.
+      properties:
+        follows_profile:
+          description: VLANs come from the port profile; native and tagged may be stale
+          title: Follows Profile
+          type: boolean
+        label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Label
+        link:
+          title: Link
+          type: boolean
+        native:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Native
+        poe:
+          title: Poe
+          type: boolean
+        port:
+          title: Port
+          type: integer
+        protected:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Why only the label of the port may be changed
+          title: Protected
+        tagged:
+          anyOf:
+          - type: string
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: none | all | network names
+          title: Tagged
+      required:
+      - port
+      - poe
+      - link
+      - follows_profile
+      title: LivePort
+      type: object
     MoveRequest:
       properties:
         position:
@@ -3800,6 +4090,147 @@ components:
       - status
       - applied
       title: Rollback
+      type: object
+    SwitchPort:
+      additionalProperties: false
+      description: One port; omitted fields stay, null stops managing a field.
+      properties:
+        label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Port name on the controller
+          title: Label
+        native:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Untagged network name
+          title: Native
+        poe:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Poe
+        port:
+          minimum: 1.0
+          title: Port
+          type: integer
+        remove:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: 'true: drop the port from the inventory (nothing is reset)'
+          title: Remove
+        tagged:
+          anyOf:
+          - enum:
+            - none
+            - all
+            type: string
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: 'none: access port; all: trunk of every network; a list: custom trunk of these networks'
+          title: Tagged
+      required:
+      - port
+      title: SwitchPort
+      type: object
+    SwitchPortEntry:
+      description: A managed port as stored in the inventory YAML; a missing field is not managed.
+      properties:
+        label:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Label
+        native:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Untagged network name
+          title: Native
+        poe:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Poe
+        port:
+          title: Port
+          type: integer
+        tagged:
+          anyOf:
+          - type: string
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: none | all | network names
+          title: Tagged
+      required:
+      - port
+      title: SwitchPortEntry
+      type: object
+    SwitchPortSet:
+      description: The managed ports of one switch; `name` is a device of the inventory.
+      properties:
+        name:
+          title: Name
+          type: string
+        ports:
+          items:
+            $ref: '#/components/schemas/SwitchPortEntry'
+          title: Ports
+          type: array
+      required:
+      - name
+      - ports
+      title: SwitchPortSet
+      type: object
+    SwitchPortsEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/SwitchPortSet'
+          - type: 'null'
+          description: The entry after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: SwitchPortsEdit
+      type: object
+    SwitchPortsFields:
+      additionalProperties: false
+      description: Ports are merged by number; unlisted ports of the entry stay as they are.
+      properties:
+        ports:
+          items:
+            $ref: '#/components/schemas/SwitchPort'
+          title: Ports
+          type: array
+      required:
+      - ports
+      title: SwitchPortsFields
       type: object
     Unknown:
       properties:

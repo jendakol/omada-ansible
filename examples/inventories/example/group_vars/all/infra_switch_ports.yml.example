@@ -1,0 +1,18 @@
+---
+# Switch ports, applied by omada-api only (the playbooks ignore this file). ES (Easy Managed) switches.
+# `name` is a device of infra_devices.yml with `type: switch` and its `mac`.
+# Only listed ports and listed fields are managed; removing them resets nothing.
+# Apply a first version that matches the current settings (GET /api/v1/live/ports) on its own, then change.
+
+switch_ports:
+  - name: "core-switch"
+    ports:
+      - port: 3
+        label: "PC"
+        native: "Trusted"      # untagged network; "LAN" is the controller's default network
+        tagged: none           # none = access port | all = trunk | [network names] = custom trunk
+        poe: false
+      - port: 4
+        label: "AP"
+        native: "Management"
+        tagged: ["Trusted", "IoT"]

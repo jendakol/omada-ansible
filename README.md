@@ -27,7 +27,7 @@ including:
 [`service/`](service/README.md) contains `omada_core` (a fast Python client used by the Ansible modules) and
 `omada-api`, a small Docker service that edits the YAML inventory through a REST or MCP API, plans the
 change against the live controller and applies it in about a second, committing the edited YAML to git.
-Currently covers VLANs (networks), PPSK profiles and Wi-Fi SSIDs (passwords write-only, plans show only a fingerprint), mDNS forwarding, port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). It also reads the live state: network devices, clients with their switch port or AP, and those missing from the device registry. If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
+Currently covers VLANs (networks), PPSK profiles and Wi-Fi SSIDs (passwords write-only, plans show only a fingerprint), mDNS forwarding, port forwarding, DHCP reservations (the device registry), IP / IP-Port groups and firewall ACL rules (with their order; the plan warns about LAN-to-LAN EAP/switch rules without their counterpart, `mirror: false` opts out). Switch ports of ES switches (label, VLANs, PoE) are managed by the service only ([details](service/README.md#switch-ports)). It also reads the live state: network devices, clients with their switch port or AP, and those missing from the device registry. If an apply fails part way, the objects it touched are rolled back to the inventory at git HEAD; `POST /rollback` plans the whole inventory at HEAD by hand (review, then apply). The REST API is described in [service/openapi.yaml](service/openapi.yaml).
 
 ### What is missing
 
@@ -487,6 +487,7 @@ well-documented with examples and best practices.
 | `infra_devices.yml`      | Device registry (incl. optional DHCP reservations) |
 | `infra_networks.yml`     | VLAN/network configuration                         |
 | `wireless_ssids.yml`     | WiFi SSID configuration                            |
+| `infra_switch_ports.yml` | Switch ports (omada-api only)                      |
 | `security_ip_groups.yml` | IP groups and IP-Port groups for firewall rules    |
 | `security_firewall.yml`  | Firewall ACL rules                                 |
 | `services_multicast.yml` | mDNS/multicast forwarding                          |

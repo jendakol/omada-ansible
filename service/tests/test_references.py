@@ -80,7 +80,9 @@ def test_refs_of_registered_collections():
                     ("firewall_acl_rules", "source_vlans", ("vlans",)),
                     ("firewall_acl_rules", "destination_vlans", ("vlans",)),
                     ("firewall_acl_rules", "source_networks", ("vlans",)),
-                    ("firewall_acl_rules", "destination_networks", ("vlans",))}
+                    ("firewall_acl_rules", "destination_networks", ("vlans",)),
+                    ("switch_ports", "name", ("devices",)), ("switch_ports", "ports.native", ("vlans",)),
+                    ("switch_ports", "ports.tagged", ("vlans",))}
     assert all(c.label for c in engine.COLLECTIONS.values())
 
 

@@ -27,7 +27,9 @@ MCP_TOOLS = {
     "move_firewall_rule": "move_firewall_rule", "delete_firewall_rule": "delete_firewall_rule", "pending": "pending_changes", "discard": "discard_changes",
     "plan": "plan", "apply": "apply", "rollback": "rollback",
     "list_live_devices": "list_live_devices", "list_live_clients": "list_live_clients",
-    "list_unknown_devices": "list_unknown_devices",
+    "list_unknown_devices": "list_unknown_devices", "list_live_ports": "list_live_ports",
+    "list_switch_ports": "list_switch_ports", "get_switch_ports": None, "set_switch_ports": "set_switch_ports",
+    "delete_switch_ports": "delete_switch_ports",
 }
 
 
