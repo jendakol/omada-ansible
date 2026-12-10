@@ -180,7 +180,7 @@
     _ssid_config_base:
       name: "{{ ssid_item.name }}"
       band: "{{ _wifi_band }}"
-      enable: "{{ ssid_item.enabled | default(true) }}"
+      ssidEnable: "{{ ssid_item.enabled | default(true) }}"
       guestNetEnable: "{{ ssid_item.guest_network | default(true if (ssid_item.ppsk_profile is defined and ssid_item.ppsk_profile != '') else false) }}"
       security: "{{ _security_value }}"
       broadcast: "{{ ssid_item.broadcast_ssid | default(true) }}"
@@ -228,7 +228,8 @@
   tags: [wifi]
 
 # The list item (_existing_ssid) has the SSID incl. pskSetting.securityKey in clear text (there is no detail endpoint
-# on 6.3). Controller 6.3 ignores `enable` on writes (e2e probe), so it is not compared.
+# on 6.3). `ssidEnable` is honoured on create only; the update ignores it, so an existing SSID is switched by its own
+# endpoint (below) and the flag is compared separately.
 # omada_matches compares the keys the controller returns. `wlanId` is sent empty, so it is left out. A subset
 # match would not notice an SSID bound to another network, so that map is compared as a whole.
 - name: Decide whether SSID {{ ssid_item.name }} needs a write
@@ -236,7 +237,7 @@
     _ssid_unchanged: >-
       {{
         _existing_ssid != '' and _existing_ssid is not none
-        and (_existing_ssid | omada_matches(_ssid_config | dict2items | rejectattr('key', 'in', ['wlanId', 'enable']) | list | items2dict))
+        and (_existing_ssid | omada_matches(_ssid_config | dict2items | rejectattr('key', 'in', ['wlanId', 'ssidEnable']) | list | items2dict))
         and (
           _ssid_config.vlanSetting.mode | int == 0
           or ((((_existing_ssid.vlanSetting | default({})).customConfig | default({})).lanNetworkVlanIds | default({})))
@@ -300,7 +301,32 @@
   no_log: true
   tags: [wifi]
 
+- name: Switch SSID {{ ssid_item.name }} on or off if it differs
+  uri:
+    url: "{{ omada_openapi_base }}/wireless-network/ssids/{{ _existing_ssid.id }}/enable"
+    method: PATCH
+    headers: "{{ omada_headers }}"
+    body_format: json
+    body:
+      ssidEnable: "{{ _ssid_config.ssidEnable | bool }}"
+    validate_certs: "{{ verify_ssl | default(true) }}"
+    status_code: [200]
+    return_content: true
+  register: _enable_ssid_result
+  when:
+    - not (_skip_ssid | default(false))
+    - _existing_ssid != ''
+    - _existing_ssid is not none
+    - (_existing_ssid.ssidEnable | default(true) | bool) != (_ssid_config.ssidEnable | bool)
+  changed_when: (_enable_ssid_result.json.errorCode | default(1)) == 0
+  failed_when: _enable_ssid_result.status != 200 or (_enable_ssid_result.json.errorCode | default(0)) != 0
+  retries: "{{ omada_api_retries | default(3) }}"
+  delay: "{{ omada_api_retry_delay | default(5) }}"
+  until: (_enable_ssid_result.status | default(-1) | int) != -1 and (_enable_ssid_result.status | default(-1) | int) < 500
+  no_log: true
+  tags: [wifi]
+
 - name: Summary of WiFi configuration
   debug:
-    msg: "SSID '{{ ssid_item.name }}': {{ 'skipped (PPSK profile unavailable)' if _skip_ssid | default(false) else 'created' if _create_ssid_result is defined and _create_ssid_result.changed else 'updated' if _update_ssid_result is defined and _update_ssid_result.changed else 'no changes' }}"
+    msg: "SSID '{{ ssid_item.name }}': {{ 'skipped (PPSK profile unavailable)' if _skip_ssid | default(false) else 'created' if _create_ssid_result is defined and _create_ssid_result.changed else 'updated' if (_update_ssid_result is defined and _update_ssid_result.changed) or (_enable_ssid_result is defined and _enable_ssid_result.changed) else 'no changes' }}"
   tags: [wifi]
