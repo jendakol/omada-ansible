@@ -45,6 +45,11 @@ vlans:
 # - DHCP range defaults to .1 - .254 if not specified
 # - DNS servers: if specified, uses manual DNS mode; if omitted, uses controller's auto DNS
 # - Lease time in minutes, default 120
+# - The gateway is always .1 of the subnet
+# - `domain` is accepted but ignored; other keys (e.g. `default`) are not read, but omada-api keeps them
+# - Auto-cleanup deletes networks missing here, never VLAN 1 or the primary network
+# - Devices (`network`) and firewall rules (`source_vlans`, `*_networks`) must refer to VLANs listed here when
+#   managed through omada-api
 ```
 
 #### Wi‑Fi (single SSID, default VLAN Guests)

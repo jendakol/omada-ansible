@@ -74,6 +74,23 @@ class DeviceFields(BaseModel):
             raise ValueError("invalid IPv4 address") from None  # ipaddress echoes the input
 
 
+class VlanFields(BaseModel):
+    """Inventory fields of a VLAN (network); omitted = unchanged, null = remove the key. A new VLAN needs id and
+    subnet. Other keys of the entry (e.g. `default`) are kept as they are."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: StrictInt | None = Field(None, description="VLAN id 1-4094; the controller pairs networks by it, so "
+                                                   "changing it creates a new network and deletes the old one")
+    subnet: str | None = Field(None, description="IPv4 CIDR, e.g. '192.168.10.0/24'; the gateway is always .1")
+    dhcp_enabled: bool | None = Field(None, description="Default true")
+    dhcp_range_start: str | None = Field(None, description="Default .1 of the subnet")
+    dhcp_range_end: str | None = Field(None, description="Default .254 of the subnet")
+    dns_servers: list[str] | None = Field(None, description="One or two DNS servers (manual); omitted = automatic")
+    domain: str | None = Field(None, description="Kept in the inventory but not applied (the vlans role ignores it)")
+    lease_time: StrictInt | None = Field(None, description="DHCP lease time in minutes, at least 60; default 120")
+
+
 class IpEntry(BaseModel):
     model_config = ConfigDict(extra="forbid")
 

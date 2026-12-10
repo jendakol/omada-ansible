@@ -1236,6 +1236,184 @@ paths:
       - bearer: []
       summary: Rollback
       x-required-scope: read
+  /vlans:
+    get:
+      description: |-
+        VLANs (networks) as defined in the inventory.
+
+        Required scope: `read`.
+      operationId: list_vlans
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                items:
+                  $ref: '#/components/schemas/Vlan'
+                title: Response List Vlans
+                type: array
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+      security:
+      - bearer: []
+      summary: List Vlans
+      x-required-scope: read
+  /vlans/{name}:
+    delete:
+      description: |-
+        Remove a VLAN from the inventory; apply deletes it on the controller when cleanup is on (never VLAN 1 or the primary network). Refused while a device or a firewall rule refers to it.
+
+        Required scope: `edit`.
+      operationId: delete_vlan
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VlanEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Delete Vlan
+      x-required-scope: edit
+    get:
+      description: |-
+        One VLAN from the inventory.
+
+        Required scope: `read`.
+      operationId: get_vlan
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Vlan'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '404':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Unknown object or plan
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HTTPValidationError'
+          description: Validation Error
+      security:
+      - bearer: []
+      summary: Get Vlan
+      x-required-scope: read
+    patch:
+      description: |-
+        Create or patch a VLAN in the inventory (nothing is applied). Omitted fields stay, `null` removes a field; a new VLAN needs `id` and `subnet`. The controller pairs networks by id: changing `id` creates a new network and deletes the old one.
+
+        Required scope: `edit`.
+      operationId: set_vlan
+      parameters:
+      - in: path
+        name: name
+        required: true
+        schema:
+          title: Name
+          type: string
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/VlanFields'
+        required: true
+      responses:
+        '200':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/VlanEdit'
+          description: Successful Response
+        '401':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Missing or invalid token
+        '403':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: The token lacks the required scope
+        '422':
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+          description: Invalid input or guard violation
+      security:
+      - bearer: []
+      summary: Set Vlan
+      x-required-scope: edit
 components:
   schemas:
     ApplyFailure:
@@ -1336,7 +1514,8 @@ components:
           anyOf:
           - type: string
           - type: 'null'
-          description: Controller object id (update/delete; the MAC for dhcp, the groupId for IP groups)
+          description: Controller object id (update/delete; the MAC for dhcp, the groupId for IP groups, the network id 
+            for vlans)
           title: Id
         name:
           description: 'Object name; firewall rules: <acl_type>/<name>; reorder: the acl_type'
@@ -1347,11 +1526,11 @@ components:
           - additionalProperties: true
             type: object
           - type: 'null'
-          description: 'Controller API body (create/update; group ids of groups the same apply creates are `new:<resource>:<name>`);
-            reorder: the type and the managed order'
+          description: 'Controller API body (create/update; ids of groups and VLANs the same apply creates are `new:<resource>:<name>`);
+            vlans: the `lanNetwork` part; reorder: the type and the managed order'
           title: Payload
         resource:
-          description: Resource type, e.g. dhcp | ip_groups | ip_port_groups | firewall_acl_rules | port_forward
+          description: Resource type, e.g. vlans | dhcp | ip_groups | ip_port_groups | firewall_acl_rules | port_forward
           title: Resource
           type: string
       required:
@@ -2619,6 +2798,149 @@ components:
       - msg
       - type
       title: ValidationError
+      type: object
+    Vlan:
+      description: A VLAN (network) as stored in the inventory YAML; the name identifies it, the controller pairs it by 
+        id.
+      properties:
+        dhcp_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          title: Dhcp Enabled
+        dhcp_range_end:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Dhcp Range End
+        dhcp_range_start:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Dhcp Range Start
+        dns_servers:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          title: Dns Servers
+        domain:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Not applied (the vlans role ignores it)
+          title: Domain
+        id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Id
+        lease_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          title: Lease Time
+        name:
+          title: Name
+          type: string
+        subnet:
+          anyOf:
+          - type: string
+          - type: 'null'
+          title: Subnet
+      required:
+      - name
+      title: Vlan
+      type: object
+    VlanEdit:
+      properties:
+        action:
+          enum:
+          - created
+          - updated
+          - deleted
+          - moved
+          title: Action
+          type: string
+        file:
+          description: Inventory file that was edited
+          title: File
+          type: string
+        item:
+          anyOf:
+          - $ref: '#/components/schemas/Vlan'
+          - type: 'null'
+          description: The VLAN after the edit (created/updated)
+        name:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Name of the deleted or moved object
+          title: Name
+      required:
+      - action
+      - file
+      title: VlanEdit
+      type: object
+    VlanFields:
+      additionalProperties: false
+      description: |-
+        Inventory fields of a VLAN (network); omitted = unchanged, null = remove the key. A new VLAN needs id and
+        subnet. Other keys of the entry (e.g. `default`) are kept as they are.
+      properties:
+        dhcp_enabled:
+          anyOf:
+          - type: boolean
+          - type: 'null'
+          description: Default true
+          title: Dhcp Enabled
+        dhcp_range_end:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Default .254 of the subnet
+          title: Dhcp Range End
+        dhcp_range_start:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Default .1 of the subnet
+          title: Dhcp Range Start
+        dns_servers:
+          anyOf:
+          - items:
+              type: string
+            type: array
+          - type: 'null'
+          description: One or two DNS servers (manual); omitted = automatic
+          title: Dns Servers
+        domain:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: Kept in the inventory but not applied (the vlans role ignores it)
+          title: Domain
+        id:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: VLAN id 1-4094; the controller pairs networks by it, so changing it creates a new network and 
+            deletes the old one
+          title: Id
+        lease_time:
+          anyOf:
+          - type: integer
+          - type: 'null'
+          description: DHCP lease time in minutes, at least 60; default 120
+          title: Lease Time
+        subnet:
+          anyOf:
+          - type: string
+          - type: 'null'
+          description: IPv4 CIDR, e.g. '192.168.10.0/24'; the gateway is always .1
+          title: Subnet
+      title: VlanFields
       type: object
   securitySchemes:
     bearer:

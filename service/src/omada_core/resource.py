@@ -1,6 +1,7 @@
 """Registry types: inventory collections (edited by the service) and controller resources (planned, applied)."""
 
 import ipaddress
+import re
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
@@ -68,7 +69,8 @@ class Singleton:
 
 # -- networks of dependents (dhcp, firewall, ...) ------------------------------
 
-VLANS_KEY = "vlans"  # inventory key and resource name of the VLANs (a future resource)
+VLANS_KEY = "vlans"  # inventory key and resource name of the VLANs
+DEFAULT_SUFFIX = re.compile(r"\(Default\)$")  # the controller names the primary network "LAN(Default)"
 RESOURCES_KEY = "_resources"  # in the plan's inventory view: names of the registered resources
 NEW = "new:"  # id placeholder of an object the same apply creates: "new:<resource>:<name>"
 
@@ -82,6 +84,18 @@ def resolve_id(value: Any, ctx: "ApplyContext") -> Any:
     if isinstance(value, str) and value.startswith(NEW):
         return ctx.id_of(*value[len(NEW):].split(":", 1))
     return value
+
+
+def gateway_subnet(subnet: str) -> str:
+    """The gateway is always .1 of the subnet: "192.168.10.0/24" -> "192.168.10.1/24" (the vlans role)."""
+    net, _, bits = subnet.partition("/")
+    return f"{net.rsplit('.', 1)[0]}.1/{bits}"
+
+
+def default_dhcp_range(subnet: str) -> tuple[str, str]:
+    """DHCP range without dhcp_range_start/end: .1 - .254 of the subnet's /24 prefix (the vlans role)."""
+    prefix = subnet.partition("/")[0].rsplit(".", 1)[0]
+    return f"{prefix}.1", f"{prefix}.254"
 
 
 def _ip_int(value: Any) -> int | None:
@@ -110,7 +124,9 @@ def networks_for_plan(live: list[dict[str, Any]], inv: dict[str, Any]) -> list[d
             if have.get("name") != v["name"]:
                 out.append({**have, "name": v["name"]})
             continue
-        start, end = _ip_int(v.get("dhcp_range_start")), _ip_int(v.get("dhcp_range_end"))
+        default = default_dhcp_range(v["subnet"]) if isinstance(v.get("subnet"), str) else (None, None)
+        start = _ip_int(v.get("dhcp_range_start", default[0]))
+        end = _ip_int(v.get("dhcp_range_end", default[1]))
         dhcp = {"ipRangeStart": start, "ipRangeEnd": end} if v.get("dhcp_enabled", True) and start and end else {}
         out.append({"id": placeholder(VLANS_KEY, str(v["name"])), "name": str(v["name"]), "vlan": v["id"],
                     "dhcpSettings": dhcp})

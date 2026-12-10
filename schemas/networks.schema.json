@@ -52,7 +52,7 @@
           },
           "domain": {
             "type": "string",
-            "description": "Domain name (optional)"
+            "description": "Domain name (optional; ignored by the role and omada-api)"
           },
           "lease_time": {
             "type": "integer",

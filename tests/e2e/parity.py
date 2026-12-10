@@ -1,5 +1,5 @@
 """Service and Ansible roles must agree on the same inventory. Steps around two ansible-playbook runs:
-seed  - create port forwards, a DHCP reservation, IP groups and firewall rules (and reorder them) through the service;
+seed  - create a VLAN, port forwards, a DHCP reservation, IP groups and firewall rules (and reorder them) through the service;
         Ansible must then report changed=0
 drift - delete a rule, the reservation, an IP-Port group and an ACL, change an ACL and the ACL order behind both;
         Ansible must then repair them
@@ -14,6 +14,8 @@ from harness import Api, controller
 api, ctl = Api(), controller()
 step = sys.argv[1]
 if step == "seed":
+    api.ok("PATCH", "/vlans/parity-lab", {"id": 45, "subnet": "192.168.45.0/24", "dhcp_range_start": "192.168.45.10",
+                                          "dns_servers": ["192.0.2.53", "192.0.2.54"], "lease_time": 240})
     api.ok("PATCH", "/port-forwards/parity-dev",
            {"external_port": "8082", "forward_port": "22", "forward_device": "test-device-2"})
     api.ok("PATCH", "/port-forwards/parity-udp",
@@ -38,12 +40,13 @@ if step == "seed":
         "position": "after:Test-Allow-Rule", "action": "allow", "source_vlans": [20],
         "direction": {"lan_to_lan": False, "lan_to_wan": True}})
     api.ok("POST", "/firewall-rules/gateway/Test-Gateway-LAN-WAN-IP-Port-Group/move", {"position": "first"})
-    api.apply(("create", "parity-dev"), ("create", "parity-udp"), ("create", "parity-host"),
+    api.apply(("create", "parity-lab"), ("create", "parity-dev"), ("create", "parity-udp"), ("create", "parity-host"),
               ("create", "parity-group"), ("create", "parity-group"), ("create", "eap/parity-eap"),
               ("create", "switch/parity-switch"), ("create", "gateway/parity-wan"), ("reorder", "switch"),
               ("reorder", "gateway"))
     assert ctl.acl_order("gateway") == GATEWAY, ctl.acl_order("gateway")
 elif step == "drift":
+    ctl.update_network("parity-lab", {"igmpSnoopEnable": False})
     ctl.delete_port_forward("parity-udp")
     ctl.delete_reservation(PARITY_MAC)
     ctl.delete_acl("eap", "parity-eap")  # before its IP-Port group: the controller refuses a used group
@@ -51,6 +54,7 @@ elif step == "drift":
     ctl.update_acl("switch", "parity-switch", {"syslog": False, "protocols": [6]})
     ctl.reorder_acls("gateway", list(reversed(GATEWAY)))
 elif step == "check":
+    assert ctl.networks()["parity-lab"]["igmpSnoopEnable"] is True, "Ansible did not repair the network"
     assert "parity-udp" in ctl.port_forwards(), "Ansible did not recreate the rule"
     assert ctl.reservations()[PARITY_MAC]["clientName"] == "parity-client", "Ansible did not recreate the reservation"
     assert ctl.groups(1)["parity-group"]["portList"] == ["8000-8010", "53"], "Ansible did not recreate the group"

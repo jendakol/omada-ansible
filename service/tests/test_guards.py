@@ -12,6 +12,7 @@ from omada_service.ops import SINGLETONS
 METHODS = {"get", "post", "put", "patch", "delete"}
 # REST operationId -> MCP tool; None = no tool on purpose
 MCP_TOOLS = {
+    "list_vlans": "list_vlans", "get_vlan": None, "set_vlan": "set_vlan", "delete_vlan": "delete_vlan",
     "list_port_forwards": "list_port_forwards", "get_port_forward": None, "set_port_forward": "set_port_forward",
     "delete_port_forward": "delete_port_forward", "list_devices": "list_devices", "get_device": None,
     "set_device": "set_device", "delete_device": "delete_device",

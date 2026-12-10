@@ -18,6 +18,7 @@ from . import dhcp
 from . import firewall as fw
 from . import ip_groups as ipg
 from . import port_forward as pf
+from . import vlans
 from .changes import ApplyError, DanglingReference, InventoryError
 from .client import OmadaClient, OmadaError
 from .gitops import Git, GitError
@@ -30,10 +31,10 @@ PLAN_TTL = 15 * 60
 STATE_FILE = "omada-api-state.json"  # in the git dir
 CLEANUP_KEY = "omada_auto_cleanup"
 # Registered in site.yml role order; planning and applying follow `requires` (see resource.ordered).
-RESOURCES: list[Resource] = [dhcp.Reservations(), ipg.IpGroups(), ipg.IpPortGroups(), fw.AclRules(),
+RESOURCES: list[Resource] = [vlans.Vlans(), dhcp.Reservations(), ipg.IpGroups(), ipg.IpPortGroups(), fw.AclRules(),
                               pf.PortForwards()]
 # Inventory lists the service edits.
-COLLECTIONS: dict[str, Collection] = {c.key: c for c in (dhcp.COLLECTION, ipg.IP_COLLECTION, ipg.PORT_COLLECTION,
+COLLECTIONS: dict[str, Collection] = {c.key: c for c in (vlans.COLLECTION, dhcp.COLLECTION, ipg.IP_COLLECTION, ipg.PORT_COLLECTION,
                                                            fw.COLLECTION, pf.COLLECTION)}
 # Inventory mappings the service edits (one object per key).
 SINGLETONS: dict[str, Singleton] = {}

@@ -4,7 +4,7 @@ import textwrap
 
 import pytest
 import fake_singleton
-from fakes import FakeController, live_rule
+from fakes import VLANS_YAML, FakeController, live_rule
 from fastapi.testclient import TestClient
 
 from omada_core.engine import Engine
@@ -45,6 +45,7 @@ FILES = {
     "infra_devices.yml": "---\ndevices:\n  - name: server\n    ip: \"192.0.2.10\"\n"
                          "  - name: nas\n    ip: \"192.0.2.20\"\n",
     "nat_port_forward.yml": PF_YAML,
+    "infra_networks.yml": VLANS_YAML,
 }
 
 

@@ -14,8 +14,8 @@ The YAML inventory in git remains the **source of truth**. The API edits the YAM
 formatting), and `apply` pushes it to the controller and commits the edited files. Direct controller edits would be
 wiped by `omada_auto_cleanup` anyway.
 
-Covered resources: **DHCP reservations** (from the device registry), **IP / IP-Port groups**, **firewall ACL
-rules** (gateway, switch, EAP; including their order) and **port forwarding**. Other resources still go through the
+Covered resources: **VLANs / networks**, **DHCP reservations** (from the device registry), **IP / IP-Port groups**,
+**firewall ACL rules** (gateway, switch, EAP; including their order) and **port forwarding**. Other resources still go through the
 Ansible roles.
 
 ## Workflow
@@ -64,10 +64,10 @@ Plans keep references as names. A resource resolves the controller id at apply t
 (read again after each resource has been applied, so objects created earlier in the same apply are found) and from
 `ctx.remember(...)`. An unknown name fails that change like a failed write.
 Networks of dependents (dhcp, firewall) are resolved at plan time with `resource.networks_for_plan(live, inv)`: the
-controller's networks plus, when a `vlans` resource is registered, the inventory VLANs the plan creates (matched by VLAN
-id; a missing one gets the id placeholder `new:vlans:<name>` and the inventory DHCP range). Apply resolves the
-placeholder with `resource.resolve_id(value, ctx)` -> `ctx.id_of("vlans", name)`. The `vlans` resource, when added,
-must provide `ids()`, remember created ids, and be listed in the `requires` of dhcp and firewall.
+controller's networks plus the inventory VLANs the plan creates (matched by VLAN id; a missing one gets the id
+placeholder `new:vlans:<name>` and the inventory DHCP range, default .1 - .254). Apply resolves the placeholder with
+`resource.resolve_id(value, ctx)` -> `ctx.id_of("vlans", name)`; `vlans` provides `ids()` (read again after its phase,
+so created networks are found) and is in the `requires` of dhcp and firewall. VLAN deletes therefore run last.
 
 ## Rollback
 
@@ -109,6 +109,10 @@ All `/api/*` and `/mcp` requests need `Authorization: Bearer <token>`.
 | GET | `/api/v1/port-forwards/{name}` | read | |
 | PATCH | `/api/v1/port-forwards/{name}` | edit | create or patch; `null` removes a key |
 | DELETE | `/api/v1/port-forwards/{name}` | edit | |
+| GET | `/api/v1/vlans` | read | VLANs from YAML |
+| GET | `/api/v1/vlans/{name}` | read | |
+| PATCH | `/api/v1/vlans/{name}` | edit | create (needs `id`, `subnet`) or patch; `null` removes a key |
+| DELETE | `/api/v1/vlans/{name}` | edit | refused while a device or a firewall rule refers to it |
 | GET | `/api/v1/devices` | read | device registry from YAML |
 | GET | `/api/v1/devices/{name}` | read | |
 | PATCH | `/api/v1/devices/{name}` | edit | create or patch; `null` removes a key |
@@ -166,7 +170,7 @@ curl -s -X POST -H "$H" -H 'Content-Type: application/json' \
 
 ## MCP
 
-Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
+Tools: `list_vlans`, `set_vlan`, `delete_vlan`, `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_devices`, `set_device`,
 `delete_device`, `list_ip_groups`, `set_ip_group`, `delete_ip_group`, `list_ip_port_groups`, `set_ip_port_group`,
 `delete_ip_port_group`, `list_firewall_rules`, `set_firewall_rule`, `move_firewall_rule`, `delete_firewall_rule`,
 `pending_changes`, `discard_changes`, `plan`, `rollback`, `apply`. These are the same operations, scopes and audit as REST.
@@ -174,6 +178,32 @@ Tools: `list_port_forwards`, `set_port_forward`, `delete_port_forward`, `list_de
 ```bash
 claude mcp add --transport http omada http://127.0.0.1:8014/mcp --header "Authorization: Bearer $TOKEN"
 ```
+
+## VLANs
+
+`vlans` (`infra_networks.yml`) maps the inventory like the `vlans` role (`ensure_network.yml`, `cleanup.yml`):
+
+- fields: `id` (1-4094), `name`, `subnet` (the gateway is always `.1` of it: `192.168.10.0/24` -> `192.168.10.1/24`),
+  `dhcp_enabled` (default true), `dhcp_range_start` / `dhcp_range_end` (default `.1` / `.254`), `dns_servers`
+  (one or two, manual; omitted = automatic), `lease_time` (minutes, at least 60, default 120). `domain` is stored but
+  ignored by the role and the service (plan `warnings`); further keys (e.g. `default`) are kept untouched by edits;
+- identity: the controller pairs networks by **VLAN id**, the inventory by **name**. A renamed VLAN is an update, a
+  changed `id` is a create + delete (refused while a device or firewall rule refers to the old id);
+- compared (the role's `_network_unchanged`): name, gatewaySubnet, DHCP enable / range / lease time / DNS mode (and
+  the servers in manual mode), IGMP snooping, isolation. Names are compared without the `(Default)` suffix the
+  controller adds to the primary network (VLAN 1), so it is not updated on every run;
+- read via `/api/v2` (`setting/lan/networks`), written via the OpenAPI base: `networks/param-check` (creates only: for an existing VLAN id the controller answers -34517, the role ignores that too), then
+  `networks/confirm` (create) or `PUT networks/{id}/confirm` (update, built from a fresh read: interface ids, gateway
+  MAC, `listIndex`, ...). Unlike the role, a failed param-check stops the apply with the controller's reason;
+- cleanup (`omada_auto_cleanup`) deletes networks missing from the inventory, **never VLAN 1 or a primary network**;
+  there is no other guard (also not for the VLAN of the server or the controller): an empty `vlans: []` deletes every
+  other network, as the role does. Without the `vlans` key the controller's networks are left alone;
+- references: `devices.network`, `source_networks` / `destination_networks` (names) and `source_vlans` /
+  `destination_vlans` (ids) must name VLANs of the inventory (VLAN 1 too, when used), and a VLAN cannot be deleted or
+  get another id while they do. Plans create VLANs first and delete them last.
+
+Untested without a gateway device: the update branch that sends `deviceMac` / `gateway` (only a site with a gateway
+has it).
 
 ## DHCP reservations
 
@@ -272,7 +302,7 @@ stay. A replaced list written as `[a, b]` stays in flow style.
   known `forward_device`, exclusive keys. Plan and the Ansible role apply the same checks.
 - Devices are validated on edit: MAC format, IPv4 address, unique names; see DHCP reservations for the rest.
 - References between inventory lists are checked on edit (see Development): port forward `forward_device` -> devices,
-  IP / IP-Port group `devices` -> devices.
+  IP / IP-Port group `devices` -> devices, device `network` and firewall `*_networks` / `*_vlans` -> vlans.
 
 ## Audit
 

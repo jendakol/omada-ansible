@@ -7,7 +7,8 @@ from typing import Any
 
 from .changes import ApplyError, Change, InventoryError
 from .client import OmadaClient, OmadaError
-from .resource import ApplyContext, BaseResource, Collection, VLANS_KEY, networks_for_plan, resolve_id
+from .resource import (DEFAULT_SUFFIX, VLANS_KEY, ApplyContext, BaseResource, Collection, Ref, networks_for_plan,
+                       resolve_id)
 
 RESOURCE = "dhcp"
 DEVICES_KEY = "devices"
@@ -15,7 +16,6 @@ MANUAL_KEY = "dhcp_reservations"
 PATH = "/setting/service/dhcp"
 NETWORKS_PATH = "/setting/lan/networks"
 MAC_RE = re.compile(r"^[0-9A-F]{2}(-[0-9A-F]{2}){5}$")
-DEFAULT_SUFFIX = re.compile(r"\(Default\)$")
 DEVICE_KEYS = ("name", "mac", "network", "type", "ip", "hostname", "description")
 
 
@@ -188,7 +188,8 @@ def apply(client: OmadaClient, changes: list[Change], ctx: ApplyContext | None =
     return done
 
 
-COLLECTION = Collection(DEVICES_KEY, "infra_devices.yml", DEVICE_KEYS, unquoted=frozenset({"type"}), label="device")
+COLLECTION = Collection(DEVICES_KEY, "infra_devices.yml", DEVICE_KEYS, unquoted=frozenset({"type"}), label="device",
+                        refs=(Ref("network", VLANS_KEY),))
 
 
 class Reservations(BaseResource):
@@ -198,6 +199,7 @@ class Reservations(BaseResource):
 
     name = RESOURCE
     reads = (DEVICES_KEY, MANUAL_KEY, VLANS_KEY)
+    requires = (VLANS_KEY,)  # reservations on networks the same apply creates
 
     def check(self, inv: dict[str, Any], guards: dict[str, Any]) -> list[str]:
         desired_state(inv.get(DEVICES_KEY), inv.get(MANUAL_KEY), None)

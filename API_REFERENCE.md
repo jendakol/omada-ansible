@@ -71,6 +71,24 @@ The wizard response contains the generated device account password.
 GET /api/v2/sites/{siteId}/setting/lan/networks?currentPage=1&currentPageSize=50
 ```
 
+Response items (anonymized, trimmed): `id`, `name` (the primary network is `"LAN(Default)"`), `vlan`, `primary`,
+`gatewaySubnet` (`"10.77.7.1/24"`), `dhcpSettings` (`enable`, `ipRangePool` as strings and/or `ipRangeStart` /
+`ipRangeEnd` as integers, `leasetime`, `dhcpns`, `priDns`, `sndDns`), `igmpSnoopEnable`, `isolation`, and for the
+update payload `interfaceIds`, `deviceMac` (only with a gateway), `application`, `fastLeaveEnable`,
+`existMultiVlan`, `totalIpNum`, `dhcpServerNum`, `listIndex`.
+
+Delete: `DELETE /api/v2/sites/{siteId}/setting/lan/networks/{networkId}` (VLAN 1 / the primary network is never
+deleted by the role or omada-api).
+
+How the role and omada-api compare: only name (without `(Default)`), `gatewaySubnet`, DHCP enable / range / lease time /
+DNS mode and servers, `igmpSnoopEnable`, `isolation`. Update body (`PUT .../networks/{networkId}/confirm`):
+`{"deviceConfig": {"portIsolationEnable": false, "flowControlEnable": false, "deviceList": [], "internetPorts":
+<interfaceIds>, "tagIds": [], "gateway": <deviceMac, only if present>}, "lanNetwork": {<body below>, "id":
+"<network-id>", "application": 0, "fastLeaveEnable": false, "existMultiVlan": false, "totalIpNum": 254,
+"dhcpServerNum": 0, "listIndex": 1, "deviceMac": <only if present>}}`. Create body (`POST .../networks/confirm`):
+`{"deviceConfig": {"portIsolationEnable": false, "flowControlEnable": false, "deviceList": [], "tagIds": []},
+"lanNetwork": {<body below>}}`. A failed `param-check` answers `errorCode` != 0 (HTTP 400); omada-api stops there.
+
 ### OpenAPI v1 with the web session
 VLAN create/update goes through the OpenAPI base, but works with the `/api/v2` login session (cookie
 `TPOMADA_SESSIONID` + `Csrf-Token` header) if the header `omada-request-source: web-local` is added.

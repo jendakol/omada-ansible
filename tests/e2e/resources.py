@@ -43,7 +43,27 @@ class Resource:
     key: Callable = lambda obj: obj["name"]  # REST object -> its name in paths, plans and `live`
 
 
+def networks(ctl):
+    """Networks by inventory name; the primary network (VLAN 1, "LAN(Default)") is not managed by the scenarios."""
+    return {n["name"]: n for n in ctl.networks().values() if n.get("vlan") != 1 and not n.get("primary")}
+
+
 RESOURCES = {
+    "vlans": Resource(
+        path="/vlans",
+        name="e2e-lab",
+        baseline=("Test-Trusted", "Test-IoT"),
+        create={"id": 40, "subnet": "192.168.40.0/24"},
+        update={"subnet": "192.168.41.0/24"},
+        rogue={"name": "e2e-rogue", "vlan": 49, "gatewaySubnet": "192.168.49.1/24"},
+        drift={"igmpSnoopEnable": False},
+        live=networks,
+        drop=lambda ctl, name: ctl.delete_network(name),
+        direct_create=lambda ctl, fields: ctl.create_network(fields),
+        direct_update=lambda ctl, name, fields: ctl.update_network(name, fields),
+        created={"vlan": 40, "gatewaySubnet": "192.168.40.1/24", "igmpSnoopEnable": True},
+        updated={"vlan": 40, "gatewaySubnet": "192.168.41.1/24"},
+    ),
     "port_forward": Resource(
         path="/port-forwards",
         name="e2e-web",

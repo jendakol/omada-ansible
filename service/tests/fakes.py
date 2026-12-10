@@ -1,11 +1,13 @@
 """In-memory controller standing in for OmadaClient (documentation-range IPs, fake ids)."""
 import copy
+import ipaddress
 import itertools
 
 from omada_core import dhcp
 from omada_core import firewall as fw
 from omada_core import ip_groups as ipg
 from omada_core import port_forward as pf
+from omada_core import vlans
 from omada_core.client import OmadaError
 
 WAN1 = "1_00000000000000000000000000000001"
@@ -16,12 +18,32 @@ WAN_RESULT = {
 }
 
 
-NETWORKS = [
-    {"id": "net-lan", "name": "LAN(Default)", "vlan": 1,
-     "dhcpSettings": {"ipRangeStart": 3221225985, "ipRangeEnd": 3221226238}},
-    {"id": "net-iot", "name": "IoT", "vlan": 20, "dhcpSettings": {"ipRangeStart": 3325256705, "ipRangeEnd": 3325256958}},
-    {"id": "net-off", "name": "Guest", "vlan": 30, "dhcpSettings": {"enable": False}},
+# The inventory VLANs the engine tests run with (conftest) and the controller networks that match them.
+VLAN_ITEMS = [
+    {"id": 1, "name": "LAN", "subnet": "192.0.2.0/24"},
+    {"id": 20, "name": "IoT", "subnet": "198.51.100.0/24"},
+    {"id": 30, "name": "Guest", "subnet": "203.0.113.0/24", "dhcp_enabled": False},
 ]
+VLANS_YAML = ("---\nvlans:\n" + "".join(
+    f'  - id: {v["id"]}\n    name: "{v["name"]}"\n    subnet: "{v["subnet"]}"\n'
+    + ("    dhcp_enabled: false\n" if v.get("dhcp_enabled") is False else "") for v in VLAN_ITEMS))
+
+
+def live_network(net_id, item, ranges=True, **extra):
+    """A network as the list endpoint returns it for the inventory item `item` (in sync with it)."""
+    obj = vlans.network_config(item)
+    pool = obj["dhcpSettings"]["ipRangePool"][0]
+    if ranges:  # the list also carries the range as integers (what dhcp reads)
+        obj["dhcpSettings"].update(ipRangeStart=int(ipaddress.IPv4Address(pool["ipaddrStart"])),
+                                   ipRangeEnd=int(ipaddress.IPv4Address(pool["ipaddrEnd"])))
+    primary = item["id"] == 1
+    if primary:
+        obj["name"] += "(Default)"
+    return {**obj, "id": net_id, "primary": primary, **extra}
+
+
+NETWORKS = [live_network("net-lan", VLAN_ITEMS[0]), live_network("net-iot", VLAN_ITEMS[1]),
+            live_network("net-off", VLAN_ITEMS[2], ranges=False)]
 
 
 def live_reservation(mac, ip, name, net="net-lan", desc="", status=True):
@@ -107,6 +129,9 @@ class FakeController:
         self.reservations = [copy.deepcopy(r) for r in reservations or []]
         self.networks = copy.deepcopy(networks)
         self.fail = set()  # (method, MAC) of DHCP writes that fail
+        self.openapi_calls = []  # (method, path, json) of OpenAPI requests
+        self.reject_vlans = set()  # VLAN ids that param-check refuses
+        self.fail_networks = set()  # (method, VLAN id) of network writes that fail (POST, PUT, DELETE)
         self.fail_rules = {}  # (method, rule name) -> successful writes allowed before it fails
         self.fail_after = set()  # (method, rule name): the write happens, then the call fails once (a timeout)
         self.on_write = None  # callback(method, path) before each write
@@ -134,6 +159,8 @@ class FakeController:
             self.on_write(method, path)
         if path == pf.WAN_PATH:
             return copy.deepcopy(WAN_RESULT)
+        if path.startswith(vlans.PATH + "/"):
+            return self._network_delete(method, path)
         if path.startswith(dhcp.PATH):
             return self._dhcp(method, path, json)
         if path.startswith(ipg.PATH):
@@ -151,6 +178,57 @@ class FakeController:
             self.fail_after.discard((method, rule))
             raise OmadaError(f"{method} {pf.PATH}: timeout", None, None)
         return result
+
+    def openapi_request(self, method, path, json=None, params=None):
+        """The network endpoints of the OpenAPI base: param-check, confirm (create), {id}/confirm (update)."""
+        self.openapi_calls.append((method, path, copy.deepcopy(json)))
+        if method != "GET" and self.on_write:
+            self.on_write(method, path)
+        lan = json["lanNetwork"] if "lanNetwork" in (json or {}) else json
+        if path == "/networks/param-check":
+            if any(n["vlan"] == lan["vlan"] for n in self.networks):  # as probed: updates must not call this
+                raise OmadaError(f"POST /openapi{path}: HTTP 200, errorCode -34517: This VLAN ID is already used "
+                                 "by the LAN interface", 200, -34517)
+            if lan["vlan"] in self.reject_vlans:
+                raise OmadaError(f"POST /openapi{path}: HTTP 400, errorCode -1001: Invalid request parameters.", 400, -1001)
+            return None
+        if (method, lan["vlan"]) in self.fail_networks:
+            raise OmadaError(f"{method} {path}: boom", 200, -1)
+        if path == "/networks/confirm":
+            if any(n["vlan"] == lan["vlan"] for n in self.networks):
+                raise OmadaError(f"{method} {path}: VLAN exists", 200, -33006)
+            self.networks.append(self._stored_network(lan, f"net-new-{next(self._ids)}"))
+            return {"id": self.networks[-1]["id"]}
+        net_id = path.split("/")[2]
+        idx = next(i for i, n in enumerate(self.networks) if n["id"] == net_id)
+        assert json["lanNetwork"]["id"] == net_id
+        self.networks[idx] = self._stored_network(lan, net_id, self.networks[idx])
+        return None
+
+    @staticmethod
+    def _stored_network(lan, net_id, old=None):
+        """A network as the list endpoint returns it: the primary one is named "<name>(Default)"."""
+        obj = {k: copy.deepcopy(v) for k, v in lan.items() if k not in ("deviceMac",)}
+        obj.update(id=net_id, primary=bool((old or {}).get("primary")) or lan["vlan"] == 1)
+        if old:  # not sent back in a write
+            obj.update({k: old[k] for k in ("interfaceIds", "deviceMac") if k in old})
+        pool = (obj.get("dhcpSettings") or {}).get("ipRangePool") or []
+        if pool:  # the list also carries the range as integers (what dhcp reads)
+            obj["dhcpSettings"].update(ipRangeStart=int(ipaddress.IPv4Address(pool[0]["ipaddrStart"])),
+                                       ipRangeEnd=int(ipaddress.IPv4Address(pool[0]["ipaddrEnd"])))
+        if obj["primary"]:
+            obj["name"] += "(Default)"
+        return obj
+
+    def _network_delete(self, method, path):
+        assert method == "DELETE", method
+        net = next(n for n in self.networks if n["id"] == path.rsplit("/", 1)[1])
+        if (method, net["vlan"]) in self.fail_networks:
+            raise OmadaError(f"{method} {vlans.PATH}: boom", 200, -1)
+        if net.get("primary"):
+            raise OmadaError(f"{method} {vlans.PATH}: the primary network cannot be deleted", 200, -1)
+        self.networks.remove(net)
+        return None
 
     def _rule_write(self, method, path, json):
         if method == "POST":

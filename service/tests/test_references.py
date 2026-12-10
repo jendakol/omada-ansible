@@ -2,7 +2,7 @@
 import pytest
 from fakes import FakeController
 
-from omada_core import dhcp
+from omada_core import dhcp, vlans
 from omada_core.changes import DanglingReference, InventoryError
 from omada_core.engine import Engine
 from omada_core.resource import Collection, Ref
@@ -18,7 +18,7 @@ def e(repo):
     vars_dir = repo["inv"] / "group_vars/all"
     (vars_dir / "ip_groups.yml").write_text('---\nip_groups:\n  - name: "lan"\n    members: ["server"]\n')
     (vars_dir / "acls.yml").write_text('---\nacls:\n  - name: "allow"\n    source: "lan"\n    destination: ["lan"]\n')
-    colls = {c.key: c for c in (dhcp.COLLECTION, GROUPS, ACLS)}
+    colls = {c.key: c for c in (dhcp.COLLECTION, vlans.COLLECTION, GROUPS, ACLS)}
     eng = Engine(str(repo["inv"]), collections=colls, resources=[], client_factory=FakeController())
     eng.repo = repo
     return eng
@@ -72,9 +72,13 @@ def test_refs_of_registered_collections():
     refs = {(c.key, r.field, r.targets) for c in engine.COLLECTIONS.values() for r in c.refs}
     groups = ("ip_groups", "ip_port_groups")
     assert refs == {("port_forward_rules", "forward_device", ("devices",)), ("ip_groups", "devices", ("devices",)),
-                    ("ip_port_groups", "devices", ("devices",)),
+                    ("ip_port_groups", "devices", ("devices",)), ("devices", "network", ("vlans",)),
                     ("firewall_acl_rules", "source_ip_groups", groups),
-                    ("firewall_acl_rules", "destination_ip_groups", groups)}
+                    ("firewall_acl_rules", "destination_ip_groups", groups),
+                    ("firewall_acl_rules", "source_vlans", ("vlans",)),
+                    ("firewall_acl_rules", "destination_vlans", ("vlans",)),
+                    ("firewall_acl_rules", "source_networks", ("vlans",)),
+                    ("firewall_acl_rules", "destination_networks", ("vlans",))}
     assert all(c.label for c in engine.COLLECTIONS.values())
 
 

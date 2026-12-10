@@ -173,10 +173,8 @@ def test_firewall_validation(api, ctl):
         assert status == 422, (path, body)
     status, body = api.request("DELETE", "/ip-groups/Test-Group-2")
     assert status == 422 and "Test-IP-Group-Rule" in body["detail"]
-    api.ok("PATCH", "/firewall-rules/eap/e2e-bad", {"position": "first", "source_vlans": [99]})
-    status, body = api.request("POST", "/plan")
-    assert status == 422 and "VLAN 99 not found" in body["detail"]
-    api.ok("POST", "/discard")
+    status, body = api.request("PATCH", "/firewall-rules/eap/e2e-bad", {"position": "first", "source_vlans": [99]})
+    assert status == 422 and "unknown VLAN" in body["detail"]
     assert api.plan()["changes"] == []
 
 

@@ -261,10 +261,10 @@ def test_plan_errors_do_not_echo_network_names_or_group_ids(sclient):
     guess = f"nope1 {PSK} nope2"
     r = sclient.patch("/api/v1/firewall-rules/switch/x", headers=ADMIN,
                       json={"position": "last", "source_networks": [guess], "destination_vlans": [1]})
-    assert r.status_code == 200, r.text  # networks are resolved against the controller when planning
-    r = sclient.post("/api/v1/plan", headers=ADMIN)
-    assert r.status_code == 422 and "source network (1) not found" in r.text, r.text
+    assert r.status_code == 422 and "source_networks refers to an unknown VLAN" in r.text, r.text
     assert "nope1" not in r.text and "***" not in r.text, r.text
+    r = sclient.patch("/api/v1/firewall-rules/switch/x", headers=ADMIN, json={"position": "last"})
+    assert r.status_code == 200, r.text
     r = sclient.patch("/api/v1/firewall-rules/switch/x", headers=ADMIN,
                       json={"source_networks": None, "source_type": "ip_address_group", "source_ids": [guess]})
     assert r.status_code == 200, r.text

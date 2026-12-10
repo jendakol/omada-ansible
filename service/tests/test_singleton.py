@@ -6,7 +6,7 @@ from conftest import git
 from fake_singleton import KEY, PRIVATE, PSK, SINGLETON, YAML, Tunnel
 from test_service import ADMIN, VIEWER, mcp_call
 
-from omada_core import dhcp
+from omada_core import dhcp, vlans
 from omada_core import engine as eng
 from omada_core.changes import ApplyError, Change, DanglingReference, InventoryError
 from omada_core.client import OmadaError
@@ -167,10 +167,10 @@ def test_pending_discard_and_plan_digest(e, sclient, tunnel_repo):
 def test_registry_refuses_refs_to_singletons(repo):
     bad = Collection("acls", "acls.yml", ("name", "via"), refs=(Ref("via", KEY),))
     with pytest.raises(ValueError, match="not a collection"):
-        Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION, "acls": bad},
+        Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION, "vlans": vlans.COLLECTION, "acls": bad},
                singletons={KEY: SINGLETON})
     with pytest.raises(ValueError, match="collection and singleton"):
-        Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION},
+        Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION, "vlans": vlans.COLLECTION},
                singletons={"devices": Singleton("devices", "x.yml", ())})
 
 
@@ -287,7 +287,8 @@ def test_flow_style_lists_keep_the_following_comments(repo, fields, expected):
     """multicast-shaped: flow lists as the last key; ruamel keeps the next header outside them."""
     path = repo["inv"] / "group_vars/all/mc.yml"
     path.write_text(FLOW)
-    e = Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION}, singletons={"mc": MC})
+    e = Engine(str(repo["inv"]), resources=[], collections={"devices": dhcp.COLLECTION, "vlans": vlans.COLLECTION},
+              singletons={"mc": MC})
     e.set_object("mc", fields)
     assert path.read_text() == expected
     if "extra" not in fields:

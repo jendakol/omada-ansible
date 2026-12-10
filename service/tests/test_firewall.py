@@ -448,13 +448,12 @@ def test_dangling_references(repo_fw):
         e.upsert(fw.KEY, "Switch-Servers-to-Web", {"destination_type": "ip_address_group"}, scope="switch")
     with pytest.raises(InventoryError, match="'Servers' is an IPv6 group"):
         e.upsert("ip_groups", "Servers", {"devices": None, "ipv6_addresses": ["2001:db8::/64"]})
-    # a VLAN or network the controller does not have: refused at plan time, nothing written
-    e.upsert(fw.KEY, "Block-Guest", {"destination_vlans": [1, 99]}, scope="gateway")
-    with pytest.raises(DanglingReference, match="'Block-Guest': destination VLAN 99 not found"):
-        e.plan()
-    e.upsert(fw.KEY, "Block-Guest", {"destination_vlans": None, "destination_networks": ["Nope"]}, scope="gateway")
-    with pytest.raises(DanglingReference, match="destination network \\(1\\) not found"):
-        e.plan()
+    # a VLAN or network the inventory does not define is refused on edit
+    with pytest.raises(DanglingReference, match="destination_vlans refers to an unknown VLAN$"):
+        e.upsert(fw.KEY, "Block-Guest", {"destination_vlans": [1, 99]}, scope="gateway")
+    with pytest.raises(DanglingReference, match="destination_networks refers to an unknown VLAN$"):
+        e.upsert(fw.KEY, "Block-Guest", {"destination_vlans": None, "destination_networks": ["Nope"]},
+                 scope="gateway")
     assert [c for c in ctl.calls if c[0] != "GET"] == []
 
 

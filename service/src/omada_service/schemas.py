@@ -33,6 +33,20 @@ class PortForward(BaseModel):
     description: str | None = None
 
 
+class Vlan(BaseModel):
+    """A VLAN (network) as stored in the inventory YAML; the name identifies it, the controller pairs it by id."""
+
+    name: str
+    id: int | None = None
+    subnet: str | None = None
+    dhcp_enabled: bool | None = None
+    dhcp_range_start: str | None = None
+    dhcp_range_end: str | None = None
+    dns_servers: list[str] | None = None
+    domain: str | None = Field(None, description="Not applied (the vlans role ignores it)")
+    lease_time: int | None = None
+
+
 class Device(BaseModel):
     """A device registry entry as stored in the inventory YAML. With ip + network it gets a DHCP reservation."""
 
@@ -115,6 +129,10 @@ class EditResult(BaseModel):
     name: str | None = Field(None, description="Name of the deleted or moved object")
 
 
+class VlanEdit(EditResult):
+    item: Vlan | None = Field(None, description="The VLAN after the edit (created/updated)")
+
+
 class PortForwardEdit(EditResult):
     item: PortForward | None = Field(None, description="The rule after the edit (created/updated)")
 
@@ -159,16 +177,17 @@ class FieldChange(BaseModel):
 
 class Change(BaseModel):
     action: Literal["create", "update", "delete", "reorder"]
-    resource: str = Field(description="Resource type, e.g. dhcp | ip_groups | ip_port_groups | firewall_acl_rules | "
-                                      "port_forward")
+    resource: str = Field(description="Resource type, e.g. vlans | dhcp | ip_groups | ip_port_groups | "
+                                      "firewall_acl_rules | port_forward")
     name: str = Field(description="Object name; firewall rules: <acl_type>/<name>; reorder: the acl_type")
     id: str | None = Field(None, description="Controller object id (update/delete; the MAC for dhcp, the groupId "
-                                              "for IP groups)")
+                                              "for IP groups, the network id for vlans)")
     fields: dict[str, FieldChange] | None = Field(None, description="Changed fields (update); reorder: `order`, the "
                                                                     "rule names of the type before and after")
-    payload: dict[str, Any] | None = Field(None, description="Controller API body (create/update; group ids of "
-                                                             "groups the same apply creates are `new:<resource>:"
-                                                             "<name>`); reorder: the type and the managed order")
+    payload: dict[str, Any] | None = Field(None, description="Controller API body (create/update; ids of "
+                                                             "groups and VLANs the same apply creates are "
+                                                             "`new:<resource>:<name>`); vlans: the `lanNetwork` "
+                                                             "part; reorder: the type and the managed order")
 
 
 class Plan(BaseModel):

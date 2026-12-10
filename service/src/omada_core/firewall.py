@@ -453,7 +453,7 @@ def apply(client: OmadaClient, changes: list[Change], ctx: ApplyContext) -> list
 class AclRules(BaseResource):
     name = RESOURCE
     reads = (KEY, ipg.IP_KEY, ipg.PORT_KEY, VLANS_KEY)
-    requires = (ipg.IP_KEY, ipg.PORT_KEY)
+    requires = (VLANS_KEY, ipg.IP_KEY, ipg.PORT_KEY)
 
     def check(self, inv: dict[str, Any], guards: dict[str, Any]) -> list[str]:
         desired_state(inv, offline_ctx(inv))
@@ -491,4 +491,6 @@ _GROUP_REFS = dict(target=ipg.IP_KEY, also=(ipg.PORT_KEY,))
 COLLECTION = Collection(
     KEY, FILE, KEYS, label="firewall rule", scope="acl_type", scope_default="gateway", positioned=True,
     unquoted=frozenset({"acl_type", "action", "protocols", "source_type", "destination_type"}),
-    refs=(Ref("source_ip_groups", **_GROUP_REFS), Ref("destination_ip_groups", **_GROUP_REFS)))
+    refs=(Ref("source_ip_groups", **_GROUP_REFS), Ref("destination_ip_groups", **_GROUP_REFS),
+          Ref("source_vlans", VLANS_KEY, by=("id",)), Ref("destination_vlans", VLANS_KEY, by=("id",)),
+          Ref("source_networks", VLANS_KEY), Ref("destination_networks", VLANS_KEY)))

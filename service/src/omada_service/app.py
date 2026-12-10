@@ -24,16 +24,17 @@ from omada_core.dhcp import DEVICES_KEY as DEV
 from omada_core.firewall import KEY as FW
 from omada_core.ip_groups import IP_KEY as IPG, PORT_KEY as IPPG
 from omada_core.port_forward import INVENTORY_KEY as PF
+from omada_core.vlans import VLANS_KEY as VLANS
 from omada_core.secrets import mask
 
 from . import __version__
 from . import config as cfg
 from . import schemas as sch
 from .ops import (POSITION, SINGLETONS, AclType, DeviceFields, FirewallRuleFields, IpEntry, IpGroupFields,
-                  IpPortGroupFields, Ops, PortForwardFields, ScopeError, SingletonApi, current_token)
+                  IpPortGroupFields, Ops, PortForwardFields, ScopeError, SingletonApi, VlanFields, current_token)
 
 MCP_INSTRUCTIONS = """Edits the Omada network inventory (YAML in git) and applies it to the controller.
-Workflow: change port forwards (set_port_forward / delete_port_forward), devices and their DHCP
+Workflow: change VLANs (set_vlan / delete_vlan), port forwards (set_port_forward / delete_port_forward), devices and their DHCP
 reservations (set_device / delete_device), IP groups (set_ip_group / delete_ip_group), IP-Port groups
 (set_ip_port_group / delete_ip_port_group) or firewall ACL rules (set_firewall_rule / move_firewall_rule /
 delete_firewall_rule); this only edits YAML,
@@ -162,6 +163,36 @@ def build_mcp(ops: Ops, singletons: list[SingletonApi] = ()) -> MCPServer:  # ty
     async def delete_port_forward(name: str) -> dict[str, Any]:
         """Remove a port forwarding rule from the inventory (YAML only; apply deletes it on the controller)."""
         return await run(ops.delete, "delete_port_forward", PF, name)
+
+    @mcp.tool()
+    async def list_vlans() -> list[dict[str, Any]]:
+        """List VLANs (networks) as defined in the inventory (YAML)."""
+        return await run(ops.list_items, "list_vlans", VLANS)
+
+    @mcp.tool()
+    async def set_vlan(name: str, id: int | None = None, subnet: str | None = None, dhcp_enabled: bool | None = None,
+                       dhcp_range_start: str | None = None, dhcp_range_end: str | None = None,
+                       dns_servers: list[str] | None = None, domain: str | None = None,
+                       lease_time: int | None = None, remove: list[str] | None = None) -> dict[str, Any]:
+        """Create or update a VLAN in the inventory (YAML only, nothing is applied).
+
+        Only the given fields change. `remove` lists field names to delete. A new VLAN needs id (1-4094) and subnet
+        (IPv4 CIDR; the gateway is always .1). The controller pairs networks by id: changing the id of an existing
+        VLAN creates a new network and deletes the old one (refused while firewall rules refer to the old id).
+        dhcp_range_* default to .1 - .254, dns_servers (one or two) omitted = automatic DNS, lease_time in minutes
+        (default 120). domain is kept but not applied. Apply deletes VLANs missing from the inventory when
+        omada_auto_cleanup is on (never VLAN 1 or the primary network).
+        """
+        fields = _fields(VlanFields, remove, id=id, subnet=subnet, dhcp_enabled=dhcp_enabled,
+                         dhcp_range_start=dhcp_range_start, dhcp_range_end=dhcp_range_end, dns_servers=dns_servers,
+                         domain=domain, lease_time=lease_time)
+        return await run(ops.upsert, "set_vlan", VLANS, name, fields)
+
+    @mcp.tool()
+    async def delete_vlan(name: str) -> dict[str, Any]:
+        """Remove a VLAN from the inventory (YAML only; apply deletes it on the controller when cleanup is on).
+        Refused while a device or a firewall rule refers to it."""
+        return await run(ops.delete, "delete_vlan", VLANS, name)
 
     @mcp.tool()
     async def list_devices() -> list[dict[str, Any]]:
@@ -567,6 +598,31 @@ def create_app(conf: cfg.Config | None = None, engine: Engine | None = None,
                 **op("edit", "Remove a rule from the inventory; apply deletes it on the controller.", 404))
     def delete_port_forward(name: str) -> dict[str, Any]:
         return ops.delete("delete_port_forward", PF, name)
+
+    @api.get("/vlans", response_model=list[sch.Vlan], **op("read", "VLANs (networks) as defined in the inventory."))
+    def list_vlans() -> list[dict[str, Any]]:
+        return ops.list_items("list_vlans", VLANS)
+
+    @api.get("/vlans/{name:path}", response_model=sch.Vlan, **op("read", "One VLAN from the inventory.", 404))
+    def get_vlan(name: str) -> dict[str, Any]:
+        for v in ops.list_items("get_vlan", VLANS):
+            if v.get("name") == name:
+                return v
+        raise HTTPException(404, "VLAN not found")
+
+    @api.patch("/vlans/{name:path}", response_model=sch.VlanEdit,
+               **op("edit", "Create or patch a VLAN in the inventory (nothing is applied). Omitted fields stay, "
+                            "`null` removes a field; a new VLAN needs `id` and `subnet`. The controller pairs "
+                            "networks by id: changing `id` creates a new network and deletes the old one.", 422))
+    def set_vlan(name: str, fields: VlanFields) -> dict[str, Any]:
+        return ops.upsert("set_vlan", VLANS, name, fields)
+
+    @api.delete("/vlans/{name:path}", response_model=sch.VlanEdit,
+                **op("edit", "Remove a VLAN from the inventory; apply deletes it on the controller when cleanup is "
+                             "on (never VLAN 1 or the primary network). Refused while a device or a firewall rule "
+                             "refers to it.", 404, 422))
+    def delete_vlan(name: str) -> dict[str, Any]:
+        return ops.delete("delete_vlan", VLANS, name)
 
     @api.get("/devices", response_model=list[sch.Device],
              **op("read", "Devices of the inventory registry. Devices with ip + network get a DHCP reservation."))

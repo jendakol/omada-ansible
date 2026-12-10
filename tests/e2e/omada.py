@@ -113,6 +113,42 @@ class Controller:
     def networks(self):
         return {n["name"]: n for n in self.site("GET", "/setting/lan/networks?currentPage=1&currentPageSize=100")["data"]}
 
+    def openapi(self, method, path, json):
+        """OpenAPI base with the web session (needs the omada-request-source header)."""
+        self.site("GET", "/setting/lan/networks?currentPage=1&currentPageSize=1")  # resolves site_id
+        return self._send(method, f"/openapi/v1/{self.cid}/sites/{self.site_id}{path}", json=json,
+                          headers={"omada-request-source": "web-local"})
+
+    @staticmethod
+    def network_body(name, vlan, subnet, **over):
+        """lanNetwork of a plain /24 network (automatic DNS, DHCP .1-.254), changed by `over`."""
+        prefix = subnet.rsplit(".", 1)[0]
+        return {"name": name, "deviceType": 1, "vlanType": 0, "vlan": vlan, "gatewaySubnet": prefix + ".1/24",
+                "dhcpSettings": {"enable": True, "ipRangePool": [{"ipaddrStart": prefix + ".1",
+                                                                    "ipaddrEnd": prefix + ".254"}],
+                                 "leasetime": 120, "gatewayMode": "auto", "options": [], "dhcpns": "auto"},
+                "upnpLanEnable": False, "igmpSnoopEnable": True, "dhcpGuard": {"enable": False},
+                "dhcpv6Guard": {"enable": False}, "isolation": False, **over}
+
+    def create_network(self, fields):
+        """A network created behind the service's back; `fields` need name, vlan and gatewaySubnet."""
+        over = {k: v for k, v in fields.items() if k not in ("name", "vlan", "gatewaySubnet")}
+        body = self.network_body(fields["name"], fields["vlan"], fields["gatewaySubnet"], **over)
+        self.openapi("POST", "/networks/confirm", {"deviceConfig": {
+            "portIsolationEnable": False, "flowControlEnable": False, "deviceList": [], "tagIds": []},
+            "lanNetwork": body})
+
+    def update_network(self, name, fields):
+        """Change fields of a network behind the service's back."""
+        obj = self.networks()[name]
+        body = self.network_body(name, obj["vlan"], obj["gatewaySubnet"], id=obj["id"], **fields)
+        self.openapi("PUT", f"/networks/{obj['id']}/confirm", {"deviceConfig": {
+            "portIsolationEnable": False, "flowControlEnable": False, "deviceList": [],
+            "internetPorts": obj.get("interfaceIds") or [], "tagIds": []}, "lanNetwork": body})
+
+    def delete_network(self, name):
+        self.site("DELETE", f"/setting/lan/networks/{self.networks()[name]['id']}")
+
     def reservations(self):
         """DHCP reservations keyed by MAC."""
         result = self.site("GET", self.DHCP + "?currentPage=1&currentPageSize=100")

@@ -59,8 +59,10 @@ apply, including the ACL order and forced group kinds, and the service has nothi
 a deleted rule, a changed rule and a reversed order). Results are read from the controller by a client independent
 of `omada_core`.
 
-The networks for the DHCP reservations are created by the `vlans` role before the service tests (the service does
-not manage VLANs yet).
+The test inventory's networks are created by the `vlans` role before the service tests, so the service finds them in
+sync. The `vlans` scenarios create, update (subnet; no param-check, the controller refuses it for an existing VLAN id), delete and repair VLANs (the primary network is not
+touched); parity also covers the `vlans` role. The branch of a site with a gateway (`deviceMac` in the update
+payload) is not testable here.
 
 Not covered: there is no gateway device, so actual traffic forwarding and WAN selection are not tested.
 
