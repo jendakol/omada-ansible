@@ -155,10 +155,20 @@ def test_guards(api, number, setup, reason):
     ({"stormCtrl": {"broadcastEnable": True}}, "stormCtrl.broadcastEnable"),
     ({"dot1x": 1}, "dot1x"),
     ({"operation": "aggregating"}, "aggregated"),
+    ({"disable": True}, "disabled"),
+    ({"bandWidthCtrlType": 1}, "bandWidthCtrlType"),
+    ({"bandCtrl": {"egressEnable": True}}, "bandCtrl.egressEnable"),
+    ({"dhcpL2RelaySettings": {"enable": True}}, "dhcpL2RelaySettings"),
 ])
 def test_guards_of_port_settings(api, setup, reason):
     api.ports[PC].update(setup)
     assert any(reason in v for v in plan(api, ENTRY)["violations"])
+
+
+def test_poe_of_a_port_without_it(api):
+    api.ports[PC].update(supportPoe=False, poe=0)
+    p = plan(api, "---\nswitch_ports:\n  - name: switch\n    ports:\n      - {port: 3, poe: true}\n")
+    assert any("no PoE" in v for v in p["violations"]), p["violations"]
 
 
 def test_label_of_the_uplink_may_change(api):
