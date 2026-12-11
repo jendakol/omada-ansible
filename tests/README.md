@@ -104,9 +104,28 @@ Known gaps:
   none can be faked. e2e only plans an entry for a switch the controller does not know (a violation, nothing
   written). The unit tests cover the rest on made-up responses shaped like those of an ES208GP:
   `test_switch_ports.py` (mapping, guards, rollback, REST and MCP), `test_switch_ports_http.py` (URLs, error codes,
-  verification and restore). No automated test writes a port of a real switch.
+  verification and restore). No automated test writes a port of a real switch; the manual check below does.
 - Changing `binding_type` of an existing switch rule is not refused on edit: the controller refuses it at apply
   (-33616) and the automatic rollback restores the rule (needs no switch; not in e2e).
+
+## Manual check of a switch port write
+
+```bash
+./tests/switch-port-smoke.sh --site <site> --switch <name on the controller> --port <free port> --plan-only
+./tests/switch-port-smoke.sh --site <site> --switch <name on the controller> --port <free port>
+```
+
+Run it by hand after a change of `switch_ports.py` or a controller upgrade; nothing else runs it. Unlike all other
+tests it works on a **real switch**, in whatever site that switch is in. It starts a local omada-api (host network,
+port `OMADA_E2E_PORT`) over a throwaway inventory holding only that switch, renames the port, reads it back and
+restores the label, also after a failure or Ctrl-C. Before each apply it requires the plan to be that one label
+change. It refuses a port with a link, a protected port and a port without a label. Credentials come from `vault.yml`
+as for `e2e.sh --vault` (`OMADA_E2E_VAULT`); `--insecure` accepts a self-signed certificate, `--yes` skips the
+question before writing. If the restore fails, it prints the label to set by hand. Use a controller account of its
+own: a second login may end other sessions of the same account.
+
+It shows that the controller accepts the write of a whole port and keeps its other settings, not that VLAN or PoE
+changes take effect.
 
 ## Test Coverage
 

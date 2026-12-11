@@ -17,5 +17,7 @@
 - `service/openapi.yaml` is generated: after an API change run `UPDATE_OPENAPI=1 pytest tests/test_service.py` in
   `service/`; the unit tests fail while it is stale.
 - Passwords, PSKs and keys are write-only in the API: accepted on write, never returned (compare by hash).
-- Tests against a real controller touch only the site `Test-Automation`.
+- Tests against a real controller touch only the site `Test-Automation`. The one exception is
+  `tests/switch-port-smoke.sh`: run only by hand, it renames a free port of a real switch and restores it. Run it
+  (or ask for it) after a change of `switch_ports.py`.
 - Update `README.md`, `service/README.md`, `tests/README.md` and `API_REFERENCE.md` along with the code.

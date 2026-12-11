@@ -670,6 +670,7 @@ omada-ansible/
     ├── README.md
     ├── check.sh                 # offline checks
     ├── e2e.sh                   # end-to-end tests (e2e/)
+    ├── switch-port-smoke.sh     # manual check on a real switch
     ├── run-all-tests.sh
     └── playbooks/
 ```
@@ -690,6 +691,7 @@ my-omada-config/
         ├── wireless_ssids.yml      # Your WiFi networks
         ├── security_ip_groups.yml  # Your IP groups
         ├── security_firewall.yml   # Your firewall rules
+        ├── infra_switch_ports.yml  # Your switch ports (omada-api only)
         ├── services_multicast.yml  # Your mDNS config
         ├── services_vpn.yml        # Your VPN config
         └── nat_port_forward.yml    # Your port forwards
@@ -734,7 +736,8 @@ Everything runs in Docker. See [tests/README.md](tests/README.md) for details.
 ```
 
 The playbook tests (`tests/playbooks/test_*.yml`) cover create, update and idempotency of every role, cleanup and a
-full integration run. One test against your own controller:
+full integration run. Switch port writes need a real switch and have a manual check of their own
+([tests/README.md](tests/README.md#manual-check-of-a-switch-port-write)). One test against your own controller:
 
 ```bash
 echo "yes" | ./tests/cleanup-test-site.sh
