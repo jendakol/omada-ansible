@@ -307,3 +307,26 @@ def test_ssid_of_a_ppsk_profile(api, ctl):
     api.ok("DELETE", "/ppsk-profiles/e2e-ppsk")
     api.apply(("delete", "e2e-ppsk"), ("delete", "e2e-ssid"))
     assert "e2e-ssid" not in ctl.ssids() and "e2e-ppsk" not in ctl.ppsk_profiles()
+
+
+def test_ppsk_ssid_profile_and_vlan_changes_are_seen(api, ctl):
+    """The list item of a PPSK SSID carries ppskSetting and the VLAN, so a switch of either shows in the plan."""
+    for name in ("e2e-ppsk", "e2e-ppsk-b"):
+        api.ok("PATCH", f"/ppsk-profiles/{name}", {"entries": [{"name": "a", "psk": f"e2e-secret-{name}"}]})
+    api.ok("PATCH", "/wifi-ssids/e2e-ssid", {"ppsk_profile": "e2e-ppsk", "vlan": 10})
+    api.apply(("create", "e2e-ppsk"), ("create", "e2e-ppsk-b"), ("create", "e2e-ssid"))
+    ssid = ctl.ssids()["e2e-ssid"]
+    assert (ssid["vlan"], ssid["ppskProfileId"]) == (10, ctl.ppsk_profiles()["e2e-ppsk"]["id"])
+    assert api.plan()["changes"] == []
+    for fields, check in (({"ppsk_profile": "e2e-ppsk-b"},
+                           lambda s: s["ppskProfileId"] == ctl.ppsk_profiles()["e2e-ppsk-b"]["id"]),
+                          ({"vlan": 20}, lambda s: s["vlan"] == 20)):
+        api.ok("PATCH", "/wifi-ssids/e2e-ssid", fields)
+        plan = api.plan()
+        assert api.changes(plan) == [("update", "e2e-ssid")], plan
+        api.apply(("update", "e2e-ssid"))
+        assert check(ctl.ssids()["e2e-ssid"]) and api.plan()["changes"] == []
+    api.ok("DELETE", "/wifi-ssids/e2e-ssid")
+    for name in ("e2e-ppsk", "e2e-ppsk-b"):
+        api.ok("DELETE", f"/ppsk-profiles/{name}")
+    api.apply(("delete", "e2e-ppsk"), ("delete", "e2e-ppsk-b"), ("delete", "e2e-ssid"))
